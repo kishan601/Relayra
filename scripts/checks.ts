@@ -172,6 +172,59 @@ async function main() {
     ok('F-01 fail-fast when DB unreachable without ALLOW_MEMORY_STORE');
   }
 
+  // Phase 3: production must fail safely without durable storage or key encryption
+  {
+    const saved = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      let noDb = '';
+      try { await buildRuntime(defaultConfig({ databaseUrl: '', allowMemoryStore: false })); } catch (e) { noDb = (e as Error).message; }
+      assert.match(noDb, /DATABASE_URL is not set/);
+      let noSecret = '';
+      try { await buildRuntime(defaultConfig({ databaseUrl: 'postgres://x:y@127.0.0.1:9/none', allowMemoryStore: false, appSecret: '' })); } catch (e) { noSecret = (e as Error).message; }
+      assert.match(noSecret, /APP_SECRET is required/);
+    } finally {
+      if (saved === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = saved;
+    }
+    // explicit ALLOW_MEMORY_STORE still works as an escape hatch
+    const mem = await buildRuntime(defaultConfig({ databaseUrl: '', allowMemoryStore: true }));
+    assert.equal(mem.store.kind, 'memory');
+    await mem.store.close();
+    ok('P3 production fails safely (no DB / no APP_SECRET), ALLOW_MEMORY_STORE escape hatch');
+  }
+
+  // Phase 3: atomic operation claim prevents two workers executing one operation
+  {
+    const { MemoryStore } = await import('../src/store/store.js');
+    const ms = new MemoryStore();
+    const op = {
+      id: 'claim-test', conversationId: 'c1', awb: 'A1', type: 'REATTEMPT' as const, idempotencyKey: 'k',
+      status: 'PENDING' as const, payload: {}, attempts: 0, lastError: null, externalStatus: null,
+      createdAt: Date.now(), updatedAt: Date.now(),
+    };
+    await ms.createOperation(op);
+    assert.equal(await ms.claimOperation('claim-test', ['PENDING']), true);
+    assert.equal(await ms.claimOperation('claim-test', ['PENDING']), false);
+    assert.equal(await ms.claimOperation('claim-test', ['PENDING'], 0), true); // stale reclaim
+    const latest = await ms.getOperation('claim-test');
+    assert.equal(latest?.attempts, 2);
+    ok('P3 atomic claim: single winner, stale reclaim');
+  }
+
+  // Phase 3: TLS policy for the database connection
+  {
+    const { poolConfig } = await import('../src/store/pg.js');
+    const neon = 'postgresql://u:p@ep-x-pooler.us-east-2.aws.neon.tech/neondb';
+    assert.ok(poolConfig(neon).ssl);                       // Neon host without sslmode still gets TLS
+    assert.equal(poolConfig(`${neon}?sslmode=require`).ssl, undefined); // URL sslmode is honoured by pg
+    const withCa = poolConfig(`${neon}?sslmode=require`, 'CA-PEM');
+    assert.equal((withCa.ssl as any).ca, 'CA-PEM');
+    assert.equal((withCa.ssl as any).rejectUnauthorized, true);
+    assert.ok(!String(withCa.connectionString).includes('sslmode'));
+    assert.equal(poolConfig('postgres://u:p@localhost:5432/db').ssl, undefined);
+    ok('P3 TLS policy (Neon TLS default, CA verify-full, local untouched)');
+  }
+
   // F-02: STOP honoured after resolution and during human takeover
   {
     const ndr = await fresh('CUSTOMER_NOT_REACHABLE');

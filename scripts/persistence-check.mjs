@@ -79,8 +79,11 @@ const check = (name, cond, extra = '') => {
 };
 
 try {
-  // fresh tables
-  await pool.query('DROP TABLE IF EXISTS timeline_events, messages, operations, shipment_cache, conversations CASCADE');
+  // Only reset when explicitly requested (local scratch DB). NEVER destructive by default,
+  // so this check is safe to run against a shared/Neon database.
+  if (process.env.PERSIST_RESET === 'true') {
+    await pool.query('DROP TABLE IF EXISTS timeline_events, messages, operations, shipment_cache, conversations CASCADE');
+  }
 
   server = startServer();
   const h1 = await waitHealth('postgres');
@@ -140,6 +143,28 @@ try {
     const row = await pool.query('SELECT tms_api_key FROM conversations WHERE id = $1', [cid]);
     const raw = String(row.rows[0]?.tms_api_key || '');
     check('TMS key encrypted at rest (AES-256-GCM), not plaintext', raw.startsWith('enc:v1:') && !raw.startsWith('tms_'));
+  }
+
+  // Cross-connection atomic claim: two independent DB connections (as two instances would be)
+  // must never both execute the same operation.
+  {
+    const { PgStore } = await import('../dist/store/pg.js');
+    const w1 = new PgStore(DATABASE_URL, process.env.APP_SECRET || '');
+    const w2 = new PgStore(DATABASE_URL, process.env.APP_SECRET || '');
+    await w1.init(); await w2.init();
+    const opId = `audit-claim-${Date.now()}`;
+    const now = Date.now();
+    await pool.query(
+      `INSERT INTO operations (id, conversation_id, awb, type, idempotency_key, status, payload, attempts, created_at, updated_at)
+       VALUES ($1,$2,$3,'REATTEMPT',$1,'PENDING','{}'::jsonb,0,$4,$4)`, [opId, cid, ndr.awb, now]);
+    check('claim: first worker wins', (await w1.claimOperation(opId, ['PENDING'])) === true);
+    check('claim: second worker excluded', (await w2.claimOperation(opId, ['PENDING'])) === false);
+    const row = await pool.query('SELECT status, attempts FROM operations WHERE id=$1', [opId]);
+    check('claim: IN_PROGRESS with attempts incremented exactly once',
+      row.rows[0]?.status === 'IN_PROGRESS' && Number(row.rows[0]?.attempts) === 1, JSON.stringify(row.rows[0]));
+    check('claim: stale IN_PROGRESS can be reclaimed', (await w2.claimOperation(opId, ['PENDING'], 0)) === true);
+    await pool.query('DELETE FROM operations WHERE id=$1', [opId]);
+    await w1.close(); await w2.close();
   }
 } catch (e) {
   failed++;
