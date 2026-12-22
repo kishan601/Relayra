@@ -137,7 +137,9 @@ npx tsx scripts/llm-novel-check.ts   # novel-phrasing check of the NVIDIA reason
 ```
 
 Current results: **eval harness 300/300 (100%)** — en 94/94, hi 69/69,
-hinglish 88/88, ta 49/49; **checks 14/14**; **live TMS 6/6**.
+hinglish 88/88, ta 49/49; **checks 23/23**; **live TMS 6/6**; **Postgres restart
+persistence 12/12** (`node scripts/persistence-check.mjs` with `DATABASE_URL`).
+An independent audit (findings, remediation and evidence) lives under `Audit/`.
 
 > Note: on this Windows dev machine, Rollup's native `.node` binary is blocked by
 > Application Control, so Vitest/Vite builds run in Docker/CI (Linux). Client

@@ -1,0 +1,7 @@
+# F-13 … F-16 — Accepted limitations (documented, not silently ignored)
+
+- **F-13 (P2) Testing:** the NVIDIA reasoning path has no automated quality assertion in CI; it is validated by `scripts/llm-novel-check.ts` (manual, 4 novel phrases incl. Hindi/Tamil) and by the mock/stub regression for parsing/repair. The offline suite (`deterministic`) is the product's guaranteed fallback behaviour. Rationale: model output is non-deterministic and paid; the deterministic regression keeps CI hermetic.
+- **F-14 (P2) Concurrency:** per-conversation locks are in-process. Across multiple instances, protection relies on the unique `operations.idempotency_key` plus the TMS's own idempotency. A Postgres advisory lock around execution would close this; deployment is single-instance for the pilot. Documented in `docs/architecture.md`.
+- **F-15 (P3) CORS:** `cors()` allows any origin. Acceptable for the pilot because ops auth (when enabled) is a bearer-style header held in the browser, not a cookie; tighten to an allow-list when deployed with `OPS_API_TOKEN`.
+- **F-16 (P2) Evaluation validity:** the 300-case set shares phrasing patterns with the deterministic parser's lexicon, so 100% measures consistency, not generalisation. Guarded by the novel-phrase LLM check and ask-for-clarification behaviour on ambiguity. A held-out set is recommended for a true accuracy estimate.
+- **Status:** ACCEPTED / DOCUMENTED (owner: engineering; revisit before production rollout).
