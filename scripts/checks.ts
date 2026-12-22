@@ -156,6 +156,140 @@ async function main() {
     ok('metrics genuine');
   }
 
+  /* ---------------- audit regressions (F-01 … F-11) ---------------- */
+
+  // F-01: never silently fall back to the volatile store
+  {
+    let rejected = false;
+    try {
+      const bad = await buildRuntime(defaultConfig({ databaseUrl: 'postgres://x:y@127.0.0.1:9/none', allowMemoryStore: false }));
+      await bad.store.close();
+    } catch { rejected = true; }
+    assert.equal(rejected, true);
+    const allowed = await buildRuntime(defaultConfig({ databaseUrl: 'postgres://x:y@127.0.0.1:9/none', allowMemoryStore: true }));
+    assert.equal(allowed.store.kind, 'memory');
+    await allowed.store.close();
+    ok('F-01 fail-fast when DB unreachable without ALLOW_MEMORY_STORE');
+  }
+
+  // F-02: STOP honoured after resolution and during human takeover
+  {
+    const ndr = await fresh('CUSTOMER_NOT_REACHABLE');
+    const cid = await start(ndr.awb);
+    await send(cid, 'tomorrow evening please');
+    await send(cid, 'Yes, correct');
+    const r = await send(cid, 'STOP');
+    assert.equal(r.length, 1);
+    const detail = await request(app).get(`/api/conversations/${cid}`);
+    assert.equal(detail.body.conversation.state, 'OPTED_OUT');
+    assert.ok(detail.body.operations.some((o: any) => o.type === 'OPT_OUT' && o.status === 'SUCCEEDED'));
+    assert.equal((await send(cid, 'hello?')).length, 0);
+
+    const ndr2 = await fresh('CUSTOMER_NOT_REACHABLE');
+    const cid2 = await start(ndr2.awb);
+    await request(app).post(`/api/conversations/${cid2}/takeover`).send({ operator: 'op1' }).expect(200);
+    await send(cid2, 'STOP');
+    const d2 = await request(app).get(`/api/conversations/${cid2}`);
+    assert.ok(d2.body.operations.some((o: any) => o.type === 'OPT_OUT' && o.status === 'SUCCEEDED'));
+    assert.equal(d2.body.conversation.state, 'OPTED_OUT');
+    // operator cannot message an opted-out customer
+    assert.equal((await request(app).post(`/api/conversations/${cid2}/messages`).send({ operator: 'op1', text: 'hi' })).status, 409);
+    ok('F-02 STOP honoured after resolve and during takeover');
+  }
+
+  // F-03: malformed JSON → 400
+  {
+    const r = await request(app).post('/api/eval/conversations').set('Content-Type', 'application/json').send('{bad json');
+    assert.equal(r.status, 400);
+    ok('F-03 malformed JSON → 400');
+  }
+
+  // F-04: language resolution never lets a model label force hi/ta on Latin text
+  {
+    const { resolveLanguage } = await import('../src/lib/text.js');
+    assert.equal(resolveLanguage('en', 'Haan bhai parso subah theek hai', 'hi', 0.9), 'hinglish');
+    assert.equal(resolveLanguage('hi', 'I want it tomorrow morning', 'en', 0.95), 'en');
+    assert.equal(resolveLanguage('en', 'I want it tomorrow morning', 'ta', 0.99), 'en');
+    assert.equal(resolveLanguage('en', 'நாளை மாலை வாருங்கள்', 'en', 0.9), 'ta');
+    ok('F-04 language resolution respects script');
+  }
+
+  // F-05: optional ops token protects ops/admin but never the evaluator contract
+  {
+    const rt2 = await buildRuntime(defaultConfig({ opsApiToken: 'sekret-token' }));
+    try {
+      const ndr2 = await rt2.tms.createSandboxNdr('simulator', { reason_code: 'CUSTOMER_NOT_REACHABLE' });
+      assert.equal((await request(rt2.app).get('/api/metrics')).status, 401);
+      assert.equal((await request(rt2.app).get('/api/metrics').set('x-ops-token', 'sekret-token')).status, 200);
+      assert.equal((await request(rt2.app).post('/api/admin/sandbox-ndr').send({ reason_code: 'ADDRESS_ISSUE' })).status, 401);
+      const evalStart = await request(rt2.app).post('/api/eval/conversations').send({ awb: ndr2.awb, tms_api_key: 'simulator' });
+      assert.equal(evalStart.status, 200);
+    } finally { await rt2.store.close(); }
+    ok('F-05 ops token enforced; evaluator endpoints exempt');
+  }
+
+  // F-07/F-08: provenance, empty-content repair, circuit-breaker recovery
+  {
+    const { NvidiaLlmProvider } = await import('../src/llm/nvidia.js');
+    const realFetch = globalThis.fetch;
+    let phase = 0;
+    globalThis.fetch = (async (_url: any, init: any) => {
+      const model = JSON.parse(init.body).model;
+      if (phase === 0) return new Response(JSON.stringify({ status: 404, detail: 'Function not found' }), { status: 404, headers: { 'content-type': 'application/json' } });
+      if (model === 'primary-model' && phase === 1) {
+        phase = 2; // first primary answer is empty (reasoning-only), repair must follow
+        return new Response(JSON.stringify({ model, choices: [{ message: { content: '' } }], usage: {} }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        model,
+        choices: [{ message: { content: '{"intent":"RESCHEDULE_REQUESTED","language":"en","confidence":0.9,"slot":"morning","day_offset":1}' } }],
+      }), { status: 200 });
+    }) as any;
+    try {
+      const prov = new NvidiaLlmProvider({ apiKey: 'x', baseUrl: 'http://stub', model: 'primary-model', fallbackModel: '', timeoutMs: 1000, cooldownMs: 50 });
+      const r1 = await prov.interpret({ message: 'hi', history: [], context: {} });
+      assert.equal(r1, null);
+      assert.equal(prov.stats.primaryUnavailable, true);
+      await new Promise((r) => setTimeout(r, 60));
+      phase = 1;
+      const r2 = await prov.interpret({ message: 'hi', history: [], context: {} });
+      assert.equal(r2?.intent, 'RESCHEDULE_REQUESTED');
+      assert.equal(prov.stats.primaryUnavailable, false);
+      assert.equal(prov.stats.lastModel, 'primary-model');
+    } finally { globalThis.fetch = realFetch; }
+    ok('F-07/F-08 provenance recorded, empty content repaired, breaker recovers');
+  }
+
+  // F-11: reminder on an already-handoff conversation is idempotent
+  {
+    const ndr = await fresh('CUSTOMER_NOT_REACHABLE');
+    const cid = await start(ndr.awb);
+    await request(app).post(`/api/conversations/${cid}/remind`).send({});
+    await request(app).post(`/api/conversations/${cid}/remind`).send({});
+    const again = await request(app).post(`/api/conversations/${cid}/remind`).send({});
+    assert.equal(again.body.handedOff, true);
+    const detail = await request(app).get(`/api/conversations/${cid}`);
+    assert.equal(detail.body.timeline.filter((t: any) => t.event === 'HANDED_TO_OPS').length, 1);
+    ok('F-11 reminder/handoff idempotent');
+  }
+
+  // F-12: unknown API route returns JSON 404
+  {
+    const r = await request(app).get('/api/definitely-not-a-route');
+    assert.equal(r.status, 404);
+    assert.ok(r.body.error);
+    ok('F-12 JSON 404 for unknown API routes');
+  }
+
+  // duplicate start resumes the same conversation (no duplicate conversations)
+  {
+    const ndr = await fresh('ADDRESS_ISSUE');
+    const a = await start(ndr.awb);
+    const b = await start(ndr.awb);
+    assert.equal(a, b);
+    ok('duplicate start resumes same conversation');
+  }
+
   console.log(`\nAll ${passed} checks passed.`);
   await rt.store.close();
 }
