@@ -1,0 +1,175 @@
+import { eq } from 'drizzle-orm';
+import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
+import * as schema from '../db/schema.js';
+import type { Conversation, Message, Operation, TimelineEvent } from '../types.js';
+import type { ConversationFilter, ShipmentCache, Store } from './store.js';
+
+const DDL = `
+CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY, awb TEXT NOT NULL, tms_key_hash TEXT NOT NULL, tms_api_key TEXT NOT NULL,
+  brand TEXT NOT NULL, reason_code TEXT NOT NULL, language TEXT NOT NULL, state TEXT NOT NULL,
+  pending JSONB, last_interpretation JSONB, owner TEXT, reminder_sent BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, last_customer_at BIGINT, resolved_at BIGINT,
+  invalid_pin_attempts BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS conv_awb_idx ON conversations(awb);
+CREATE INDEX IF NOT EXISTS conv_awb_key_idx ON conversations(awb, tms_key_hash);
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
+  role TEXT NOT NULL, text TEXT NOT NULL, at BIGINT NOT NULL, meta JSONB);
+CREATE INDEX IF NOT EXISTS msg_conv_idx ON messages(conversation_id);
+CREATE TABLE IF NOT EXISTS operations (
+  id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
+  awb TEXT NOT NULL, type TEXT NOT NULL, idempotency_key TEXT NOT NULL UNIQUE, status TEXT NOT NULL,
+  payload JSONB NOT NULL, attempts BIGINT NOT NULL DEFAULT 0, last_error TEXT, external_status TEXT,
+  created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS ops_conv_idx ON operations(conversation_id);
+CREATE INDEX IF NOT EXISTS ops_awb_idx ON operations(awb);
+CREATE TABLE IF NOT EXISTS timeline_events (
+  id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
+  awb TEXT NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL, at BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS tl_conv_idx ON timeline_events(conversation_id);
+CREATE TABLE IF NOT EXISTS shipment_cache (
+  awb TEXT PRIMARY KEY, brand TEXT NOT NULL, reason_code TEXT NOT NULL, status TEXT NOT NULL,
+  payment_mode TEXT NOT NULL, language TEXT NOT NULL, updated_at BIGINT NOT NULL);
+`;
+
+/** PostgreSQL store (Drizzle). Falls back gracefully: caller catches init errors and uses MemoryStore. */
+export class PgStore implements Store {
+  kind = 'postgres' as const;
+  private pool: pg.Pool;
+  private db: NodePgDatabase<typeof schema>;
+
+  constructor(databaseUrl: string) {
+    this.pool = new pg.Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 3000, max: 10 });
+    this.db = drizzle(this.pool, { schema });
+  }
+
+  async init(): Promise<void> {
+    await this.pool.query('SELECT 1');
+    await this.pool.query(DDL);
+  }
+
+  private convRow(c: Conversation) {
+    return {
+      id: c.id, awb: c.awb, tmsKeyHash: c.tmsKeyHash, tmsApiKey: c.tmsApiKey, brand: c.brand,
+      reasonCode: c.reasonCode, language: c.language, state: c.state,
+      pending: c.pending ?? null, lastInterpretation: c.lastInterpretation ?? null,
+      owner: c.owner, reminderSent: c.reminderSent, createdAt: c.createdAt, updatedAt: c.updatedAt,
+      lastCustomerAt: c.lastCustomerAt, resolvedAt: c.resolvedAt, invalidPinAttempts: c.invalidPinAttempts,
+    };
+  }
+  private fromRow(r: any): Conversation {
+    return {
+      id: r.id, awb: r.awb, tmsKeyHash: r.tmsKeyHash, tmsApiKey: r.tmsApiKey, brand: r.brand,
+      reasonCode: r.reasonCode, language: r.language, state: r.state,
+      pending: r.pending ?? null, lastInterpretation: r.lastInterpretation ?? null,
+      owner: r.owner ?? null, reminderSent: !!r.reminderSent, createdAt: Number(r.createdAt),
+      updatedAt: Number(r.updatedAt), lastCustomerAt: r.lastCustomerAt ? Number(r.lastCustomerAt) : null,
+      resolvedAt: r.resolvedAt ? Number(r.resolvedAt) : null, invalidPinAttempts: Number(r.invalidPinAttempts || 0),
+    };
+  }
+
+  async createConversation(c: Conversation) {
+    await this.db.insert(schema.conversations).values(this.convRow(c));
+    return c;
+  }
+  async getConversation(id: string) {
+    const rows = await this.db.select().from(schema.conversations).where(eq(schema.conversations.id, id));
+    return rows[0] ? this.fromRow(rows[0]) : null;
+  }
+  async getConversationByAwb(awb: string, keyHash: string) {
+    const rows = await this.db.select().from(schema.conversations)
+      .where(eq(schema.conversations.awb, awb)).orderBy(schema.conversations.createdAt);
+    const f = rows.filter((r) => r.tmsKeyHash === keyHash).sort((a: any, b: any) => Number(b.createdAt) - Number(a.createdAt))[0];
+    return f ? this.fromRow(f) : null;
+  }
+  async getOpenConversationByAwb(awb: string, keyHash: string) {
+    const c = await this.getConversationByAwb(awb, keyHash);
+    if (!c) return null;
+    return ['RESOLVED', 'RTO_CONFIRMED', 'OPTED_OUT', 'CLOSED_POLITE'].includes(c.state) ? null : c;
+  }
+  async updateConversation(c: Conversation) {
+    await this.db.update(schema.conversations).set(this.convRow(c)).where(eq(schema.conversations.id, c.id));
+  }
+  async listConversations(_f: ConversationFilter = {}) {
+    const rows = await this.db.select().from(schema.conversations).orderBy(schema.conversations.updatedAt);
+    let arr = rows.map((r) => this.fromRow(r));
+    if (_f.reason) arr = arr.filter((c) => c.reasonCode === _f.reason);
+    if (_f.state) arr = arr.filter((c) => c.state === _f.state);
+    if (_f.brand) arr = arr.filter((c) => c.brand.toLowerCase().includes(_f.brand!.toLowerCase()));
+    if (_f.language) arr = arr.filter((c) => c.language === _f.language);
+    if (_f.human) arr = arr.filter((c) => !!c.owner || c.state === 'HUMAN_HANDOFF');
+    return arr;
+  }
+  async addMessage(m: Message) {
+    await this.db.insert(schema.messages).values({ id: m.id, conversationId: m.conversationId, role: m.role, text: m.text, at: m.at, meta: m.meta ?? null });
+    return m;
+  }
+  async listMessages(conversationId: string) {
+    const rows = await this.db.select().from(schema.messages).where(eq(schema.messages.conversationId, conversationId)).orderBy(schema.messages.at);
+    return rows.map((r) => ({ id: r.id, conversationId: r.conversationId, role: r.role as Message['role'], text: r.text, at: Number(r.at), meta: (r.meta as any) ?? undefined }));
+  }
+  async createOperation(op: Operation) {
+    await this.db.insert(schema.operations).values({
+      id: op.id, conversationId: op.conversationId, awb: op.awb, type: op.type, idempotencyKey: op.idempotencyKey,
+      status: op.status, payload: op.payload, attempts: op.attempts, lastError: op.lastError,
+      externalStatus: op.externalStatus, createdAt: op.createdAt, updatedAt: op.updatedAt,
+    });
+    return op;
+  }
+  async updateOperation(op: Operation) {
+    await this.db.update(schema.operations).set({
+      type: op.type, status: op.status, payload: op.payload, attempts: op.attempts,
+      lastError: op.lastError, externalStatus: op.externalStatus, updatedAt: op.updatedAt,
+    }).where(eq(schema.operations.id, op.id));
+  }
+  async getOperation(id: string) {
+    const rows = await this.db.select().from(schema.operations).where(eq(schema.operations.id, id));
+    return rows[0] ? this.fromOp(rows[0]) : null;
+  }
+  private fromOp(r: any): Operation {
+    return {
+      id: r.id, conversationId: r.conversationId, awb: r.awb, type: r.type, idempotencyKey: r.idempotencyKey,
+      status: r.status, payload: r.payload, attempts: Number(r.attempts || 0), lastError: r.lastError ?? null,
+      externalStatus: r.externalStatus ?? null, createdAt: Number(r.createdAt), updatedAt: Number(r.updatedAt),
+    };
+  }
+  async findOperationByIdempotencyKey(key: string) {
+    const rows = await this.db.select().from(schema.operations).where(eq(schema.operations.idempotencyKey, key));
+    return rows[0] ? this.fromOp(rows[0]) : null;
+  }
+  async listOperations(conversationId?: string) {
+    const rows = conversationId
+      ? await this.db.select().from(schema.operations).where(eq(schema.operations.conversationId, conversationId)).orderBy(schema.operations.createdAt)
+      : await this.db.select().from(schema.operations).orderBy(schema.operations.createdAt);
+    return rows.map((r) => this.fromOp(r));
+  }
+  async addTimeline(e: TimelineEvent) {
+    await this.db.insert(schema.timelineEvents).values({ id: e.id, conversationId: e.conversationId, awb: e.awb, event: e.event, detail: e.detail, at: e.at });
+    return e;
+  }
+  async listTimeline(conversationId: string) {
+    const rows = await this.db.select().from(schema.timelineEvents).where(eq(schema.timelineEvents.conversationId, conversationId)).orderBy(schema.timelineEvents.at);
+    return rows.map((r) => ({ id: r.id, conversationId: r.conversationId, awb: r.awb, event: r.event, detail: r.detail, at: Number(r.at) }));
+  }
+  async upsertShipmentCache(c: ShipmentCache) {
+    await this.db.insert(schema.shipmentCache).values({
+      awb: c.awb, brand: c.brand, reasonCode: c.reasonCode, status: c.status,
+      paymentMode: c.paymentMode, language: c.language, updatedAt: c.updatedAt,
+    }).onConflictDoUpdate({
+      target: schema.shipmentCache.awb,
+      set: { brand: c.brand, reasonCode: c.reasonCode, status: c.status, paymentMode: c.paymentMode, language: c.language, updatedAt: c.updatedAt },
+    });
+  }
+  async getShipmentCache(awb: string) {
+    const rows = await this.db.select().from(schema.shipmentCache).where(eq(schema.shipmentCache.awb, awb));
+    const r = rows[0];
+    return r ? { awb: r.awb, brand: r.brand, reasonCode: r.reasonCode, status: r.status, paymentMode: r.paymentMode, language: r.language, updatedAt: Number(r.updatedAt) } : null;
+  }
+  async listShipmentCaches() {
+    const rows = await this.db.select().from(schema.shipmentCache).orderBy(schema.shipmentCache.updatedAt);
+    return rows.map((r) => ({ awb: r.awb, brand: r.brand, reasonCode: r.reasonCode, status: r.status, paymentMode: r.paymentMode, language: r.language, updatedAt: Number(r.updatedAt) }));
+  }
+  async close() { await this.pool.end().catch(() => undefined); }
+}

@@ -1,0 +1,230 @@
+import express, { type NextFunction, type Request, type Response } from 'express';
+import cors from 'cors';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { z } from 'zod';
+import type { AppConfig } from './config.js';
+import type { Store } from './store/store.js';
+import type { TmsProvider } from './tms/client.js';
+import { TmsError } from './tms/client.js';
+import { AppError, ConversationService, hashKey } from './services/conversations.js';
+import { listBrandConfigs } from './config/brands.js';
+import type { Conversation } from './types.js';
+
+function publicConversation(c: Conversation, cache?: { status: string; paymentMode: string } | null) {
+  return {
+    id: c.id, awb: c.awb, brand: c.brand, reasonCode: c.reasonCode, language: c.language,
+    state: c.state, pending: c.pending, lastInterpretation: c.lastInterpretation,
+    owner: c.owner, reminderSent: c.reminderSent, shipmentStatus: cache?.status || null,
+    paymentMode: cache?.paymentMode || null,
+    createdAt: c.createdAt, updatedAt: c.updatedAt, lastCustomerAt: c.lastCustomerAt,
+    resolvedAt: c.resolvedAt, invalidPinAttempts: c.invalidPinAttempts,
+  };
+}
+
+export function createApp(deps: {
+  config: AppConfig; store: Store; tms: TmsProvider; service: ConversationService;
+}) {
+  const { config, store, tms, service } = deps;
+  const app = express();
+  app.use(cors());
+  app.use(express.json({ limit: '1mb' }));
+
+  // minimal structured request log (never bodies/keys)
+  app.use((req, res, next) => {
+    const t0 = Date.now();
+    res.on('finish', () => {
+      console.log(`[relayra] ${req.method} ${req.path} ${res.statusCode} ${Date.now() - t0}ms`);
+    });
+    next();
+  });
+
+  const fail = (res: Response, err: unknown) => {
+    if (err instanceof AppError) return res.status(err.status).json({ error: err.message });
+    if (err instanceof TmsError) {
+      const status = err.status && err.status >= 400 && err.status < 600 ? err.status : 502;
+      if (status === 401) return res.status(401).json({ error: 'Invalid TMS API key' });
+      if (status === 404) return res.status(404).json({ error: 'Not found in TMS' });
+      if (status === 422) return res.status(422).json({ error: err.message });
+      return res.status(502).json({ error: 'TMS unavailable', detail: err.message });
+    }
+    if (err instanceof z.ZodError) return res.status(400).json({ error: 'Validation failed', details: err.issues });
+    console.error('[relayra] unhandled', err);
+    return res.status(500).json({ error: 'Internal error' });
+  };
+  const wrap = (fn: (req: Request, res: Response) => Promise<unknown>) =>
+    (req: Request, res: Response, next: NextFunction) => { fn(req, res).catch(next); };
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, storeKind: store.kind, tmsKind: tms.kind, llmProvider: config.llmProvider, ts: Date.now() });
+  });
+
+  /* ---------- Competition evaluator contract (exact endpoints) ---------- */
+  if (config.enableEvalApi) {
+    const startSchema = z.object({ awb: z.string().min(1), tms_api_key: z.string().min(1) });
+    app.post('/api/eval/conversations', wrap(async (req, res) => {
+      const body = startSchema.parse(req.body);
+      const { conv } = await service.createOrResume(body.awb, body.tms_api_key);
+      const msgs = await store.listMessages(conv.id);
+      res.json({ conversation_id: conv.id, messages: msgs.map((m) => ({ text: m.text })) });
+    }));
+
+    const msgSchema = z.object({ text: z.string() });
+    app.post('/api/eval/conversations/:id/messages', wrap(async (req, res) => {
+      const body = msgSchema.parse(req.body);
+      const replies = await service.processMessage(req.params.id, body.text);
+      res.json({ messages: replies.map((text) => ({ text })) });
+    }));
+  }
+
+  /* ---------- Ops console + customer chat API ---------- */
+  app.get('/api/conversations', wrap(async (req, res) => {
+    const q = req.query as Record<string, string | undefined>;
+    const convs = await service.listWithCache({
+      reason: q.reason, state: q.state, brand: q.brand, language: q.language,
+      human: q.human === 'true',
+    });
+    res.json({ conversations: convs.map((c) => publicConversation(c.conv, c.cache || null)), total: convs.length });
+  }));
+
+  app.get('/api/shipments', wrap(async (req, res) => {
+    const q = req.query as Record<string, string | undefined>;
+    const caches = await store.listShipmentCaches();
+    const convs = await store.listConversations({});
+    const byAwb = new Map<string, Conversation>();
+    for (const c of convs) if (!byAwb.has(c.awb) || c.updatedAt > byAwb.get(c.awb)!.updatedAt) byAwb.set(c.awb, c);
+    let rows = caches.map((cache) => {
+      const conv = byAwb.get(cache.awb);
+      return {
+        awb: cache.awb, brand: cache.brand, reasonCode: cache.reasonCode, status: cache.status,
+        paymentMode: cache.paymentMode, language: conv?.language || cache.language,
+        conversationId: conv?.id || null, conversationState: conv?.state || null,
+        owner: conv?.owner || null, updatedAt: cache.updatedAt,
+      };
+    });
+    if (q.status) rows = rows.filter((r) => r.status === q.status);
+    if (q.reason) rows = rows.filter((r) => r.reasonCode === q.reason);
+    if (q.brand) rows = rows.filter((r) => r.brand.toLowerCase().includes(q.brand!.toLowerCase()));
+    if (q.language) rows = rows.filter((r) => r.language === q.language);
+    if (q.state) rows = rows.filter((r) => r.conversationState === q.state);
+    if (q.human === 'true') rows = rows.filter((r) => !!r.owner);
+    res.json({ shipments: rows, total: rows.length });
+  }));
+
+  app.get('/api/conversations/:id', wrap(async (req, res) => {
+    const conv = await service.getConversation(req.params.id);
+    const [msgs, ops, tl] = await Promise.all([
+      store.listMessages(conv.id), store.listOperations(conv.id), store.listTimeline(conv.id),
+    ]);
+    const cache = await store.getShipmentCache(conv.awb);
+    res.json({
+      conversation: publicConversation(conv, cache),
+      messages: msgs.map((m) => ({ id: m.id, role: m.role, text: m.text, at: m.at })),
+      operations: ops,
+      timeline: tl.map((e) => ({ id: e.id, event: e.event, detail: e.detail, at: e.at })),
+    });
+  }));
+
+  const operatorSchema = z.object({ operator: z.string().min(1) });
+  app.post('/api/conversations/:id/takeover', wrap(async (req, res) => {
+    const { operator } = operatorSchema.parse(req.body);
+    const conv = await service.takeover(req.params.id, operator);
+    res.json({ conversation: publicConversation(conv) });
+  }));
+  app.post('/api/conversations/:id/release', wrap(async (req, res) => {
+    const { operator } = operatorSchema.parse(req.body);
+    const conv = await service.release(req.params.id, operator);
+    res.json({ conversation: publicConversation(conv) });
+  }));
+  app.post('/api/conversations/:id/resolve', wrap(async (req, res) => {
+    const { operator } = operatorSchema.parse(req.body || { operator: 'ops' });
+    const conv = await service.resolveManually(req.params.id, operator);
+    res.json({ conversation: publicConversation(conv) });
+  }));
+
+  const sendSchema = z.object({ text: z.string().min(1), operator: z.string().optional() });
+  app.post('/api/conversations/:id/messages', wrap(async (req, res) => {
+    const body = sendSchema.parse(req.body);
+    if (body.operator) {
+      const m = await service.operatorMessage(req.params.id, body.operator, body.text);
+      return res.json({ messages: [{ id: m.id, role: m.role, text: m.text, at: m.at }] });
+    }
+    const replies = await service.processMessage(req.params.id, body.text);
+    const msgs = replies.map((text) => ({ role: 'agent' as const, text, at: Date.now() }));
+    res.json({ messages: msgs });
+  }));
+
+  app.post('/api/conversations/:id/remind', wrap(async (req, res) => {
+    const out = await service.sendReminder(req.params.id);
+    res.json(out);
+  }));
+
+  app.get('/api/metrics', wrap(async (_req, res) => {
+    res.json(await service.metrics());
+  }));
+
+  app.get('/api/brands', (_req, res) => {
+    res.json({ brands: listBrandConfigs() });
+  });
+
+  /* ---------- Ingestion: webhook + polling + sandbox seed ---------- */
+  app.post('/api/webhooks/tms', wrap(async (req, res) => {
+    const body = (req.body || {}) as any;
+    const ndr = body.ndr || body.data || body;
+    if (!ndr.awb || !ndr.reason_code) return res.status(400).json({ error: 'Invalid webhook payload' });
+    const key = (req.header('x-tms-key') || config.tmsApiKey || 'simulator');
+    const conv = await service.startFromNdrEvent(ndr, key);
+    res.json({ ok: true, conversation_id: conv.id });
+  }));
+
+  const pollSchema = z.object({ tms_api_key: z.string().optional() }).optional();
+  app.post('/api/admin/poll', wrap(async (req, res) => {
+    const body = pollSchema.parse(req.body || {});
+    const key = body?.tms_api_key || config.tmsApiKey;
+    if (!key && tms.kind === 'competition') return res.status(400).json({ error: 'tms_api_key required' });
+    let created = 0; let seen = 0;
+    let page: number | null = 1;
+    while (page) {
+      const r = await tms.listNdr(key, { status: 'open', page, perPage: 50 });
+      for (const ndr of r.data) {
+        seen += 1;
+        const existing = await store.getConversationByAwb(ndr.awb, hashKey(key));
+        await service.startFromNdrEvent(ndr, key);
+        if (!existing) created += 1;
+      }
+      page = r.nextPage;
+      if (page && page > 500) break; // safety bound
+    }
+    res.json({ ok: true, seen, created });
+  }));
+
+  const sandboxSchema = z.object({
+    reason_code: z.enum(['CUSTOMER_NOT_REACHABLE', 'ADDRESS_ISSUE', 'FUTURE_DELIVERY_REQUESTED', 'CUSTOMER_REFUSED', 'COD_NOT_READY']),
+    language: z.string().optional(),
+    customer_name: z.string().optional(),
+    tms_api_key: z.string().optional(),
+  });
+  app.post('/api/admin/sandbox-ndr', wrap(async (req, res) => {
+    const body = sandboxSchema.parse(req.body);
+    const key = body.tms_api_key || config.tmsApiKey || 'simulator';
+    const ndr = await tms.createSandboxNdr(key, {
+      reason_code: body.reason_code, language: body.language, customer_name: body.customer_name,
+    });
+    const conv = await service.startFromNdrEvent(ndr, key);
+    res.json({ ndr, conversation_id: conv.id });
+  }));
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => fail(res, err));
+
+  // Serve built client in production when present (Docker image builds it).
+  const clientDist = resolve(process.cwd(), 'client', 'dist');
+  if (existsSync(clientDist)) {
+    app.use(express.static(clientDist));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/')) return next();
+      res.sendFile(resolve(clientDist, 'index.html'));
+    });
+  }
+
+  return app;
+}

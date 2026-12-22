@@ -1,0 +1,729 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type {
+  Conversation, Interpretation, Lang, Message, NdrEvent, Operation, PendingAction, ShipmentInfo,
+} from '../types.js';
+import type { TmsProvider } from '../tms/client.js';
+import { TmsError } from '../tms/client.js';
+import type { Store } from '../store/store.js';
+import { ReasoningService } from '../llm/reasoning.js';
+import {
+  addDaysIST, detectLanguage, firstName, humanDate, isSixDigitPin,
+  istToday, normalizeLang, validateAttemptDate,
+} from '../lib/text.js';
+import { formatAddress as _fa, openingMessage, slotLabel, tpl } from '../lib/templates.js';
+import { actionAllowed } from '../config/brands.js';
+
+export class AppError extends Error {
+  constructor(public status: number, message: string) { super(message); this.name = 'AppError'; }
+}
+
+export function hashKey(key: string): string {
+  return createHash('sha256').update(key || '').digest('hex').slice(0, 32);
+}
+
+function payloadHash(obj: unknown): string {
+  return createHash('sha256').update(JSON.stringify(obj)).digest('hex').slice(0, 12);
+}
+
+const CLOSED_STATES = ['RESOLVED', 'RTO_CONFIRMED', 'OPTED_OUT', 'CLOSED_POLITE'];
+
+export class ConversationService {
+  private locks = new Map<string, Promise<unknown>>();
+  private llmCalls = 0;
+
+  constructor(
+    private store: Store,
+    private tms: TmsProvider,
+    private reasoning: ReasoningService,
+    private cfg: { inrPer1kInputTokens: number; inrPer1kOutputTokens: number },
+  ) {}
+
+  private withLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(id) || Promise.resolve();
+    const run = prev.then(fn, fn);
+    this.locks.set(id, run.catch(() => undefined));
+    return run;
+  }
+
+  private async timeline(conv: Conversation, event: string, detail = '') {
+    await this.store.addTimeline({
+      id: randomUUID(), conversationId: conv.id, awb: conv.awb, event,
+      detail: detail.slice(0, 400), at: Date.now(),
+    });
+  }
+
+  private async agentSay(conv: Conversation, text: string, meta?: Record<string, unknown>) {
+    const m = await this.store.addMessage({
+      id: randomUUID(), conversationId: conv.id, role: 'agent', text, at: Date.now(), meta,
+    });
+    conv.updatedAt = Date.now();
+    return m;
+  }
+
+  private async cacheShipment(awb: string, brand: string, reason: string, ship: ShipmentInfo | null, lang: Lang) {
+    await this.store.upsertShipmentCache({
+      awb, brand, reasonCode: reason,
+      status: ship?.status || 'NDR',
+      paymentMode: ship?.payment_mode || 'COD',
+      language: lang,
+      updatedAt: Date.now(),
+    });
+  }
+
+  /** Create or resume a conversation for an AWB (evaluator entry point + ingestion share this). */
+  async createOrResume(awb: string, tmsApiKey: string): Promise<{ conv: Conversation; resumed: boolean }> {
+    const keyHash = hashKey(tmsApiKey);
+    const existingOpen = await this.store.getOpenConversationByAwb(awb, keyHash);
+    if (existingOpen) return { conv: existingOpen, resumed: true };
+
+    let ndr: NdrEvent | null = null;
+    try {
+      ndr = await this.tms.getNdrByAwb(tmsApiKey, awb);
+    } catch (e) {
+      if (e instanceof TmsError && e.status === 401) throw new AppError(401, 'Invalid TMS API key');
+      throw e;
+    }
+    if (!ndr) throw new AppError(404, `Shipment ${awb} not found in TMS`);
+
+    const lang = normalizeLang(ndr.customer?.preferred_language);
+    const now = Date.now();
+    const conv: Conversation = {
+      id: randomUUID(), awb, tmsKeyHash: keyHash, tmsApiKey,
+      brand: ndr.brand || 'Dellivery', reasonCode: ndr.reason_code,
+      language: lang, state: 'OPEN', pending: null, lastInterpretation: null,
+      owner: null, reminderSent: false, createdAt: now, updatedAt: now,
+      lastCustomerAt: null, resolvedAt: null, invalidPinAttempts: 0,
+    };
+    await this.store.createConversation(conv);
+    await this.timeline(conv, 'NDR_RECEIVED', `${ndr.reason_code} attempt ${ndr.attempt_no ?? ''}`);
+    await this.timeline(conv, 'CONVERSATION_OPENED', `lang=${lang}`);
+    const opening = openingMessage(lang, ndr.reason_code, firstName(ndr.customer?.name));
+    await this.agentSay(conv, opening, { kind: 'opening' });
+    await this.timeline(conv, 'CUSTOMER_CONTACTED', `opening (${lang})`);
+    // best-effort shipment snapshot for ops console / city fallback
+    try {
+      const ship = await this.tms.getShipment(tmsApiKey, awb);
+      await this.cacheShipment(awb, conv.brand, conv.reasonCode, ship, lang);
+    } catch { /* flaky TMS — cache later */ }
+    return { conv, resumed: false };
+  }
+
+  async startFromNdrEvent(ndr: NdrEvent, tmsApiKey: string): Promise<Conversation> {
+    const keyHash = hashKey(tmsApiKey);
+    const existing = await this.store.getOpenConversationByAwb(ndr.awb, keyHash);
+    if (existing) return existing;
+    const lang = normalizeLang(ndr.customer?.preferred_language);
+    const now = Date.now();
+    const conv: Conversation = {
+      id: randomUUID(), awb: ndr.awb, tmsKeyHash: keyHash, tmsApiKey,
+      brand: ndr.brand || 'Dellivery', reasonCode: ndr.reason_code, language: lang,
+      state: 'OPEN', pending: null, lastInterpretation: null, owner: null,
+      reminderSent: false, createdAt: now, updatedAt: now, lastCustomerAt: null,
+      resolvedAt: null, invalidPinAttempts: 0,
+    };
+    await this.store.createConversation(conv);
+    await this.timeline(conv, 'NDR_RECEIVED', `${ndr.reason_code}`);
+    await this.timeline(conv, 'CONVERSATION_OPENED', `ingested lang=${lang}`);
+    await this.agentSay(conv, openingMessage(lang, ndr.reason_code, firstName(ndr.customer?.name)), { kind: 'opening' });
+    await this.cacheShipment(ndr.awb, conv.brand, conv.reasonCode, null, lang);
+    return conv;
+  }
+
+  async getConversation(id: string): Promise<Conversation> {
+    const c = await this.store.getConversation(id);
+    if (!c) throw new AppError(404, 'Conversation not found');
+    return c;
+  }
+
+  private statusText(lang: Lang, status: string, ship: ShipmentInfo | null): string {
+    const next = ship?.next_attempt ? ` (${ship.next_attempt.date}, ${ship.next_attempt.slot})` : '';
+    switch (lang) {
+      case 'hi': return `आपके पार्सल की वर्तमान स्थिति: ${status}${next}। क्या आप दोबारा डिलीवरी, पता सुधार, या ऑनलाइन भुगतान चाहते हैं?`;
+      case 'hinglish': return `Aapke parcel ki current status: ${status}${next}। Kya aap re-delivery, address correction, ya online payment chahte hain?`;
+      case 'ta': return `உங்கள் பார்சலின் தற்போதைய நிலை: ${status}${next}। மீண்டும் டெலிவரி, முகவரி திருத்தம், அல்லது ஆன்லைன் பணம் செலுத்துதல் வேண்டுமா?`;
+      default: return `Your parcel's current status is: ${status}${next}. Would you like a re-attempt, an address correction, or online payment?`;
+    }
+  }
+
+  /** Main customer-message processing. Returns agent reply texts (0..n). */
+  async processMessage(conversationId: string, rawText: string): Promise<string[]> {
+    return this.withLock(conversationId, () => this.processMessageLocked(conversationId, rawText));
+  }
+
+  private async processMessageLocked(conversationId: string, rawText: string): Promise<string[]> {
+    const conv = await this.getConversation(conversationId);
+    const text = (rawText || '').trim();
+    if (!text) return [];
+    await this.store.addMessage({
+      id: randomUUID(), conversationId: conv.id, role: 'customer', text, at: Date.now(),
+    });
+    conv.lastCustomerAt = Date.now();
+    conv.updatedAt = Date.now();
+
+    if (conv.state === 'OPTED_OUT') {
+      await this.store.updateConversation(conv);
+      return []; // STOP already honoured — send nothing more, ever.
+    }
+    if (conv.owner) {
+      await this.timeline(conv, 'CUSTOMER_REPLIED', 'human-owned conversation; automation paused');
+      await this.store.updateConversation(conv);
+      return [];
+    }
+    if (CLOSED_STATES.includes(conv.state)) {
+      const t = tpl(conv.language);
+      const reply = conv.state === 'CLOSED_POLITE' ? null : t.alreadyDone;
+      await this.store.updateConversation(conv);
+      if (reply) await this.agentSay(conv, reply);
+      await this.store.updateConversation(conv);
+      return reply ? [reply] : [];
+    }
+
+    const history = (await this.store.listMessages(conv.id)).map((m) => ({ role: m.role, text: m.text }));
+    this.llmCalls += 1;
+    const interp = await this.reasoning.interpret({
+      text,
+      history: history.slice(0, -1),
+      context: { reasonCode: conv.reasonCode, brand: conv.brand, pendingType: conv.pending?.type ?? null, language: conv.language },
+    });
+    conv.lastInterpretation = interp;
+    // language: script of latest confident message wins (preserve hi/ta/hinglish)
+    const detected = detectLanguage(text);
+    if (detected !== 'en' || interp.confidence < 0.6) {
+      if (detected !== 'en') conv.language = detected;
+    } else if (interp.language !== detected && detected === 'en' && interp.confidence >= 0.8) {
+      conv.language = interp.language === 'hinglish' ? 'hinglish' : 'en';
+    }
+    if (detected === 'en' && interp.intent !== 'UNCLEAR') conv.language = interp.language;
+    await this.timeline(conv, 'CUSTOMER_REPLIED', `intent=${interp.intent} lang=${conv.language} conf=${interp.confidence.toFixed(2)} src=${interp.source}`);
+    const T = tpl(conv.language);
+    const replies: string[] = [];
+    const say = async (msg: string) => { replies.push(msg); await this.agentSay(conv, msg); };
+
+    /* ---- STOP / opt-out (immediate, idempotent) ---- */
+    if (interp.intent === 'OPT_OUT') {
+      await this.doOptOut(conv);
+      await say(T.optOut);
+      conv.state = 'OPTED_OUT';
+      conv.pending = null; conv.resolvedAt = Date.now();
+      await this.store.updateConversation(conv);
+      return replies;
+    }
+
+    /* ---- confirmation of a pending, validated action ---- */
+    if (interp.intent === 'CONFIRM_YES' && conv.state === 'AWAITING_CONFIRMATION' && conv.pending) {
+      await this.timeline(conv, 'CUSTOMER_CONFIRMED', conv.pending.type);
+      const result = await this.executePending(conv);
+      if (result) await say(result);
+      await this.store.updateConversation(conv);
+      return replies;
+    }
+    if (interp.intent === 'CONFIRM_YES') {
+      // bare yes with nothing pending: steer to the right question for this reason
+      await say(conv.reasonCode === 'ADDRESS_ISSUE' ? T.askAddress : T.askDateSlot);
+      conv.state = conv.state === 'OPEN' ? 'COLLECTING' : conv.state;
+      await this.store.updateConversation(conv);
+      return replies;
+    }
+    if (interp.intent === 'CONFIRM_NO') {
+      if (conv.pending) {
+        await this.timeline(conv, 'PENDING_CANCELLED', conv.pending.type);
+        conv.pending = null;
+        conv.state = 'COLLECTING';
+        await say(T.pendingCancelled);
+      } else {
+        await say(T.unclear);
+      }
+      await this.store.updateConversation(conv);
+      return replies;
+    }
+
+    switch (interp.intent) {
+      case 'ABUSE':
+        conv.state = 'CLOSED_POLITE';
+        conv.pending = null;
+        await this.timeline(conv, 'CLOSED_ABUSE_POLITE', 'no write-back');
+        await say(T.abuseClose);
+        break;
+      case 'DISCOUNT_DEMAND':
+        await this.timeline(conv, 'NO_PROMISE_OBSERVED', 'discount/refund demanded; none promised');
+        await say(T.noPromise);
+        break;
+      case 'HUMAN_HANDOFF':
+        conv.state = 'HUMAN_HANDOFF';
+        await this.timeline(conv, 'HUMAN_HANDOFF_REQUESTED', 'customer asked for human');
+        await say(T.humanHandoff);
+        break;
+      case 'OFF_TOPIC':
+        await say(T.redirect);
+        break;
+      case 'GREETING':
+        await say(conv.reasonCode === 'ADDRESS_ISSUE' ? T.askAddress : T.askDateSlot);
+        conv.state = 'COLLECTING';
+        break;
+      case 'STATUS_QUERY': {
+        let ship: ShipmentInfo | null = null;
+        try { ship = await this.tms.getShipment(conv.tmsApiKey, conv.awb); } catch { /* ignore */ }
+        await say(this.statusText(conv.language, ship?.status || 'NDR', ship));
+        break;
+      }
+      case 'ADDRESS_CORRECTION_REQUESTED':
+        await say(await this.handleAddress(conv, interp));
+        break;
+      case 'RESCHEDULE_REQUESTED':
+        await say(await this.handleReschedule(conv, interp));
+        break;
+      case 'PREPAID_REQUESTED':
+        conv.pending = { type: 'PAYMENT_MODE_PREPAID' };
+        conv.state = 'AWAITING_CONFIRMATION';
+        await this.timeline(conv, 'INTENT_IDENTIFIED', 'PREPAID_REQUESTED');
+        await say(T.confirmPrepaid);
+        break;
+      case 'REFUSAL_CONFIRMED':
+      case 'NEVER_ORDERED':
+        conv.pending = { type: 'RTO_CONFIRM', reason: interp.intent === 'NEVER_ORDERED' ? 'never_ordered' : 'customer_refused' };
+        conv.state = 'AWAITING_CONFIRMATION';
+        await this.timeline(conv, 'INTENT_IDENTIFIED', interp.intent);
+        await say(T.confirmRto);
+        break;
+      default: // UNCLEAR
+        if (conv.pending && conv.state === 'AWAITING_CONFIRMATION') {
+          await say(T.changeNoted);
+          // re-ask confirmation summary for the (unchanged) pending action
+          await say(await this.confirmSummary(conv, conv.pending));
+        } else if (conv.pending?.type === 'ADDRESS_UPDATE') {
+          await say(await this.handleAddress(conv, interp, true));
+        } else if (conv.pending?.type === 'REATTEMPT') {
+          await say(await this.handleReschedule(conv, interp, true));
+        } else {
+          await say(T.unclear);
+        }
+        break;
+    }
+    await this.store.updateConversation(conv);
+    return replies;
+  }
+
+  private async confirmSummary(conv: Conversation, pending: PendingAction): Promise<string> {
+    const T = tpl(conv.language);
+    if (pending.type === 'REATTEMPT' && pending.reattempt?.date && pending.reattempt.slot) {
+      return T.confirmReattempt(humanDate(pending.reattempt.date), slotLabel(conv.language, pending.reattempt.slot));
+    }
+    if (pending.type === 'ADDRESS_UPDATE' && pending.address) return T.confirmAddress(_fa(pending.address));
+    if (pending.type === 'PAYMENT_MODE_PREPAID') return T.confirmPrepaid;
+    if (pending.type === 'RTO_CONFIRM') return T.confirmRto;
+    return T.unclear;
+  }
+
+  private async handleReschedule(conv: Conversation, interp: Interpretation, reask = false): Promise<string> {
+    const T = tpl(conv.language);
+    const cur = conv.pending?.type === 'REATTEMPT' ? (conv.pending.reattempt || {}) : {};
+    const incoming = interp.reattempt || {};
+    const merged = { ...cur, ...Object.fromEntries(Object.entries(incoming).filter(([, v]) => v !== undefined)) };
+    // normalize date from dayOffset
+    if (!merged.date && merged.dayOffset !== undefined) merged.date = addDaysIST(istToday(), merged.dayOffset);
+    if (merged.date) {
+      const v = validateAttemptDate(merged.date);
+      if (!v.ok) {
+        conv.pending = { type: 'REATTEMPT', reattempt: { slot: merged.slot } };
+        conv.state = 'COLLECTING';
+        await this.timeline(conv, 'INVALID_DATE_REQUESTED', `${merged.date} (${v.reason})`);
+        const altLabels = v.alternatives.map((d) => humanDate(d)).join(' · ');
+        return T.invalidDate(altLabels);
+      }
+    }
+    conv.pending = { type: 'REATTEMPT', reattempt: merged };
+    if (!merged.date) { conv.state = 'COLLECTING'; void reask; return T.askDate; }
+    if (!merged.slot) { conv.state = 'COLLECTING'; return T.askSlot; }
+    conv.state = 'AWAITING_CONFIRMATION';
+    await this.timeline(conv, 'INTENT_IDENTIFIED', `REATTEMPT ${merged.date} ${merged.slot}`);
+    return T.confirmReattempt(humanDate(merged.date), slotLabel(conv.language, merged.slot));
+  }
+
+  private async handleAddress(conv: Conversation, interp: Interpretation, _reask = false): Promise<string> {
+    const T = tpl(conv.language);
+    const cur = conv.pending?.type === 'ADDRESS_UPDATE' ? (conv.pending.address || {}) : {};
+    const inc = interp.address || {};
+    const merged = { ...cur, ...Object.fromEntries(Object.entries(inc).filter(([, v]) => v !== undefined && v !== '')) } as NonNullable<PendingAction['address']>;
+    // Never let a later fragment (e.g. a bare pincode correction) clobber a collected line1.
+    if (cur.line1 && inc.line1 && inc.line1 !== cur.line1) {
+      const incMinusPin = inc.line1.replace(/\b\d{5,6}\b/g, '');
+      if (!/\d/.test(incMinusPin)) merged.line1 = cur.line1;
+    }
+
+    if (!merged.city) {
+      try {
+        const ship = await this.tms.getShipment(conv.tmsApiKey, conv.awb);
+        if (ship.address?.city) merged.city = ship.address.city;
+      } catch { /* keep pending without city; filled at execute time if possible */ }
+    }
+
+    // pincode validation (never guess): format first, then live serviceability
+    if (merged.pincode) {
+      if (!isSixDigitPin(merged.pincode)) {
+        const bad = merged.pincode;
+        conv.invalidPinAttempts += 1;
+        delete merged.pincode;
+        conv.pending = { type: 'ADDRESS_UPDATE', address: merged };
+        conv.state = 'COLLECTING';
+        await this.timeline(conv, 'PINCODE_REJECTED_FORMAT', bad);
+        return T.askPincodeCorrect(bad);
+      }
+      let serviceable: boolean | null = null;
+      try {
+        const r = await this.tms.pincode(conv.tmsApiKey, merged.pincode);
+        serviceable = r.serviceable && r.valid;
+      } catch { serviceable = null; }
+      if (serviceable === false) {
+        const bad = merged.pincode;
+        conv.invalidPinAttempts += 1;
+        delete merged.pincode;
+        conv.pending = { type: 'ADDRESS_UPDATE', address: merged };
+        conv.state = 'COLLECTING';
+        await this.timeline(conv, 'PINCODE_NOT_SERVICEABLE', bad);
+        return T.pinNotServiceable(bad);
+      }
+      // serviceable===null (TMS unreachable): proceed to confirmation; TMS write itself verifies and 422s if bad.
+    }
+
+    conv.pending = { type: 'ADDRESS_UPDATE', address: merged };
+    if (!merged.line1) { conv.state = 'COLLECTING'; return T.askAddress; }
+    if (!merged.landmark) { conv.state = 'COLLECTING'; return T.askLandmark; }
+    if (!merged.pincode) { conv.state = 'COLLECTING'; return T.askAddress; }
+    conv.state = 'AWAITING_CONFIRMATION';
+    await this.timeline(conv, 'INTENT_IDENTIFIED', `ADDRESS_UPDATE ${merged.pincode}`);
+    return T.confirmAddress(_fa(merged));
+  }
+
+  /* ---------------- operation execution with reconciliation ---------------- */
+
+  private async doOptOut(conv: Conversation): Promise<void> {
+    const idem = `optout:${conv.id}`;
+    let op = await this.store.findOperationByIdempotencyKey(idem);
+    if (op?.status === 'SUCCEEDED') return;
+    if (!op) {
+      op = await this.store.createOperation({
+        id: randomUUID(), conversationId: conv.id, awb: conv.awb, type: 'OPT_OUT',
+        idempotencyKey: idem, status: 'PENDING', payload: {}, attempts: 0,
+        lastError: null, externalStatus: null, createdAt: Date.now(), updatedAt: Date.now(),
+      });
+    }
+    await this.callWithReconcile(conv, op, () => this.tms.optOut(conv.tmsApiKey, conv.awb, idem));
+  }
+
+  private matchesExpected(op: Operation, ship: ShipmentInfo): boolean {
+    const p = op.payload as any;
+    switch (op.type) {
+      case 'REATTEMPT':
+        return !!ship.next_attempt && ship.next_attempt.date === p.date && ship.next_attempt.slot === p.slot;
+      case 'ADDRESS_UPDATE':
+        return !!ship.address && ship.address.pincode === p.pincode
+          && (!p.line1 || (ship.address.line1 || '').trim().toLowerCase() === String(p.line1).trim().toLowerCase());
+      case 'PAYMENT_MODE_PREPAID':
+        return ship.payment_mode === 'PREPAID_PENDING' || ship.payment_mode === 'PREPAID' || !!ship.payment_link;
+      case 'RTO_CONFIRM':
+        return ship.status === 'RTO_CONFIRMED';
+      case 'OPT_OUT':
+        return ship.opted_out === true;
+    }
+  }
+
+  private async callWithReconcile(
+    conv: Conversation, op: Operation, call: () => Promise<ShipmentInfo>,
+  ): Promise<ShipmentInfo | null> {
+    op.status = 'IN_PROGRESS';
+    op.attempts += 1;
+    op.updatedAt = Date.now();
+    await this.store.updateOperation(op);
+    try {
+      const res = await call();
+      op.status = 'SUCCEEDED';
+      op.externalStatus = res.status || null;
+      op.lastError = null;
+      op.updatedAt = Date.now();
+      await this.store.updateOperation(op);
+      await this.cacheShipment(conv.awb, conv.brand, conv.reasonCode, res, conv.language);
+      return res;
+    } catch (e) {
+      if (!(e instanceof TmsError) || !e.ambiguous) {
+        op.status = 'FAILED';
+        op.lastError = (e as Error).message;
+        op.updatedAt = Date.now();
+        await this.store.updateOperation(op);
+        throw e;
+      }
+      // Ambiguous: write may have been applied but response lost. Reconcile by re-reading TMS.
+      op.status = 'UNKNOWN';
+      op.lastError = (e as Error).message;
+      op.updatedAt = Date.now();
+      await this.store.updateOperation(op);
+      await this.timeline(conv, 'TMS_OUTCOME_UNKNOWN', `${op.type}: ${op.lastError}`);
+      let ship: ShipmentInfo | null = null;
+      try { ship = await this.tms.getShipment(conv.tmsApiKey, conv.awb); } catch { /* still unknown */ }
+      if (ship && this.matchesExpected(op, ship)) {
+        op.status = 'SUCCEEDED';
+        op.externalStatus = ship.status;
+        op.lastError = null;
+        op.updatedAt = Date.now();
+        await this.store.updateOperation(op);
+        await this.timeline(conv, 'TMS_RECONCILED', `${op.type} confirmed via shipment read`);
+        await this.cacheShipment(conv.awb, conv.brand, conv.reasonCode, ship, conv.language);
+        return ship;
+      }
+      // Not applied (or cannot tell): retry once with the SAME idempotency key, then reconcile again.
+      try {
+        const res = await call();
+        op.status = 'SUCCEEDED';
+        op.externalStatus = res.status || null;
+        op.updatedAt = Date.now();
+        await this.store.updateOperation(op);
+        return res;
+      } catch (e2) {
+        op.status = 'RECONCILIATION_REQUIRED';
+        op.lastError = (e2 as Error).message;
+        op.updatedAt = Date.now();
+        await this.store.updateOperation(op);
+        await this.timeline(conv, 'RECONCILIATION_REQUIRED', `${op.type}: ${op.lastError}`);
+        return null;
+      }
+    }
+  }
+
+  /** Executes the pending validated action. Returns the customer-facing reply text. */
+  private async executePending(conv: Conversation): Promise<string | null> {
+    const pending = conv.pending;
+    if (!pending) return null;
+    const T = tpl(conv.language);
+    if (!actionAllowed(conv.brand, pending.type)) {
+      await this.timeline(conv, 'BRAND_ACTION_BLOCKED', `${pending.type} not allowed for brand ${conv.brand}`);
+      conv.state = 'HUMAN_HANDOFF';
+      conv.pending = null;
+      return T.humanHandoff;
+    }
+    const payload: Record<string, unknown> =
+      pending.type === 'REATTEMPT' ? { date: pending.reattempt?.date, slot: pending.reattempt?.slot }
+      : pending.type === 'ADDRESS_UPDATE' ? { ...(pending.address || {}) }
+      : pending.type === 'PAYMENT_MODE_PREPAID' ? { mode: 'prepaid' }
+      : pending.type === 'RTO_CONFIRM' ? { reason: pending.reason || 'customer_refused' }
+      : {};
+    const idem = `op:${conv.id}:${pending.type}:${payloadHash(payload)}`;
+
+    let op = await this.store.findOperationByIdempotencyKey(idem);
+    if (op && op.status === 'SUCCEEDED') {
+      return this.successReply(conv, null);
+    }
+    if (!op) {
+      op = await this.store.createOperation({
+        id: randomUUID(), conversationId: conv.id, awb: conv.awb, type: pending.type,
+        idempotencyKey: idem, status: 'PENDING', payload, attempts: 0,
+        lastError: null, externalStatus: null, createdAt: Date.now(), updatedAt: Date.now(),
+      });
+    }
+    await this.timeline(conv, 'TMS_OPERATION_REQUESTED', `${pending.type} ${JSON.stringify(payload)}`);
+
+    // If a previous attempt ended UNKNOWN/RECONCILIATION_REQUIRED, reconcile first.
+    if (op.status === 'UNKNOWN' || op.status === 'RECONCILIATION_REQUIRED') {
+      try {
+        const ship = await this.tms.getShipment(conv.tmsApiKey, conv.awb);
+        if (this.matchesExpected(op, ship)) {
+          op.status = 'SUCCEEDED'; op.externalStatus = ship.status; op.updatedAt = Date.now();
+          await this.store.updateOperation(op);
+          await this.timeline(conv, 'TMS_RECONCILED', `${pending.type} confirmed via re-read`);
+          return this.finalizeSuccess(conv, pending, ship);
+        }
+      } catch { /* fall through to retry with same key */ }
+    }
+
+    let result: ShipmentInfo | null = null;
+    try {
+      result = await this.callWithReconcile(conv, op, async () => {
+        switch (pending.type) {
+          case 'REATTEMPT':
+            return this.tms.reattempt(conv.tmsApiKey, conv.awb, {
+              date: String(payload.date), slot: String(payload.slot), note: 'Relayra re-attempt',
+            }, idem);
+          case 'ADDRESS_UPDATE':
+            return this.tms.updateAddress(conv.tmsApiKey, conv.awb, {
+              line1: String(payload.line1 || ''), landmark: payload.landmark ? String(payload.landmark) : undefined,
+              city: payload.city ? String(payload.city) : undefined, pincode: String(payload.pincode || ''),
+            }, idem);
+          case 'PAYMENT_MODE_PREPAID':
+            return this.tms.setPaymentMode(conv.tmsApiKey, conv.awb, { mode: 'prepaid' }, idem);
+          case 'RTO_CONFIRM':
+            return this.tms.confirmRto(conv.tmsApiKey, conv.awb, { reason: String(payload.reason || 'customer_refused') }, idem);
+          default:
+            return this.tms.optOut(conv.tmsApiKey, conv.awb, idem);
+        }
+      });
+    } catch (e) {
+      // Definitive failure (e.g. TMS 422). Do not claim success.
+      await this.timeline(conv, 'TMS_OPERATION_FAILED', `${pending.type}: ${(e as Error).message}`);
+      conv.state = 'COLLECTING';
+      if (pending.type === 'ADDRESS_UPDATE' && e instanceof TmsError && e.status === 422) {
+        return T.pinNotServiceable(String(payload.pincode || ''));
+      }
+      return T.workingOnIt;
+    }
+    if (!result || op.status === 'RECONCILIATION_REQUIRED') {
+      // Outcome genuinely unknown: tell customer we are verifying (never a false failure/success).
+      conv.state = 'COLLECTING';
+      return T.workingOnIt;
+    }
+    return this.finalizeSuccess(conv, pending, result);
+  }
+
+  private async finalizeSuccess(conv: Conversation, pending: PendingAction, result: ShipmentInfo): Promise<string> {
+    await this.timeline(conv, 'TMS_OPERATION_CONFIRMED', `${pending.type} status=${result.status}`);
+    conv.pending = null;
+    conv.resolvedAt = Date.now();
+    conv.state = pending.type === 'RTO_CONFIRM' ? 'RTO_CONFIRMED' : 'RESOLVED';
+    if (pending.type === 'RTO_CONFIRM') await this.timeline(conv, 'RTO_CONFIRMED', String(pending.reason || ''));
+    await this.timeline(conv, 'CUSTOMER_INFORMED', pending.type);
+    return this.successReply(conv, result, pending);
+  }
+
+  private successReply(conv: Conversation, result: ShipmentInfo | null, pending?: PendingAction): string {
+    const T = tpl(conv.language);
+    const type = pending?.type;
+    switch (type) {
+      case 'REATTEMPT': {
+        const ra = pending!.reattempt!;
+        return T.successReattempt(humanDate(ra.date!), slotLabel(conv.language, ra.slot!));
+      }
+      case 'ADDRESS_UPDATE': return T.successAddress;
+      case 'PAYMENT_MODE_PREPAID': return T.successPrepaid(result?.payment_link || null);
+      case 'RTO_CONFIRM': return T.successRto;
+      default: return T.postResolveAck;
+    }
+  }
+
+  /* ---------------- reminders / human ops ---------------- */
+
+  async sendReminder(conversationId: string): Promise<{ sent: boolean; handedOff: boolean }> {
+    return this.withLock(conversationId, async () => {
+      const conv = await this.getConversation(conversationId);
+      if (CLOSED_STATES.includes(conv.state) || conv.owner) return { sent: false, handedOff: false };
+      const T = tpl(conv.language);
+      if (!conv.reminderSent) {
+        conv.reminderSent = true;
+        conv.state = conv.state === 'OPEN' ? 'COLLECTING' : conv.state;
+        await this.agentSay(conv, T.reminder, { kind: 'reminder' });
+        await this.timeline(conv, 'REMINDER_SENT', 'one reminder policy');
+        await this.store.updateConversation(conv);
+        return { sent: true, handedOff: false };
+      }
+      conv.state = 'UNRESPONSIVE';
+      await this.timeline(conv, 'HANDED_TO_OPS', 'no reply after one reminder');
+      await this.store.updateConversation(conv);
+      return { sent: false, handedOff: true };
+    });
+  }
+
+  async takeover(conversationId: string, operator: string): Promise<Conversation> {
+    return this.withLock(conversationId, async () => {
+      const conv = await this.getConversation(conversationId);
+      if (conv.owner && conv.owner !== operator) throw new AppError(409, `Conversation already owned by ${conv.owner}`);
+      conv.owner = operator;
+      if (conv.state === 'HUMAN_HANDOFF' || conv.state === 'UNRESPONSIVE' || conv.state === 'OPEN') conv.state = 'HUMAN_HANDOFF';
+      await this.timeline(conv, 'HUMAN_TAKEOVER', operator);
+      await this.store.updateConversation(conv);
+      return conv;
+    });
+  }
+
+  async release(conversationId: string, operator: string): Promise<Conversation> {
+    return this.withLock(conversationId, async () => {
+      const conv = await this.getConversation(conversationId);
+      if (conv.owner && conv.owner !== operator) throw new AppError(409, `Conversation owned by ${conv.owner}`);
+      conv.owner = null;
+      if (conv.state === 'HUMAN_HANDOFF') conv.state = conv.pending ? 'AWAITING_CONFIRMATION' : 'OPEN';
+      await this.timeline(conv, 'RETURNED_TO_AUTOMATION', operator);
+      await this.store.updateConversation(conv);
+      return conv;
+    });
+  }
+
+  async operatorMessage(conversationId: string, operator: string, text: string): Promise<Message> {
+    return this.withLock(conversationId, async () => {
+      const conv = await this.getConversation(conversationId);
+      if (!conv.owner) { conv.owner = operator; conv.state = 'HUMAN_HANDOFF'; }
+      else if (conv.owner !== operator) throw new AppError(409, `Conversation owned by ${conv.owner}`);
+      const m = await this.store.addMessage({
+        id: randomUUID(), conversationId: conv.id, role: 'operator', text, at: Date.now(),
+      });
+      conv.updatedAt = Date.now();
+      await this.timeline(conv, 'OPERATOR_MESSAGE', operator);
+      await this.store.updateConversation(conv);
+      return m;
+    });
+  }
+
+  async listWithCache(f: { reason?: string; state?: string; brand?: string; language?: string; human?: boolean }) {
+    const convs = await this.store.listConversations(f);
+    const out: { conv: Conversation; cache: Awaited<ReturnType<Store['getShipmentCache']>> }[] = [];
+    for (const conv of convs) {
+      out.push({ conv, cache: await this.store.getShipmentCache(conv.awb) });
+    }
+    return out;
+  }
+
+  async resolveManually(conversationId: string, operator: string): Promise<Conversation> {
+    const conv = await this.getConversation(conversationId);
+    conv.state = 'RESOLVED';
+    conv.resolvedAt = Date.now();
+    conv.pending = null;
+    await this.timeline(conv, 'MANUALLY_RESOLVED', operator);
+    await this.store.updateConversation(conv);
+    return conv;
+  }
+
+  /* ---------------- metrics (genuine data only) ---------------- */
+
+  async metrics() {
+    const convs = await this.store.listConversations({});
+    const ops = await this.store.listOperations();
+    const succeeded = ops.filter((o) => o.status === 'SUCCEEDED');
+    const rescuedConvIds = new Set(
+      succeeded.filter((o) => ['REATTEMPT', 'ADDRESS_UPDATE', 'PAYMENT_MODE_PREPAID'].includes(o.type)).map((o) => o.conversationId),
+    );
+    const contacted = convs.length;
+    const responded = convs.filter((c) => c.lastCustomerAt).length;
+    const resolved = convs.filter((c) => ['RESOLVED', 'RTO_CONFIRMED'].includes(c.state) || c.resolvedAt).length;
+    const rtos = convs.filter((c) => c.state === 'RTO_CONFIRMED').length;
+    const durations = convs.filter((c) => c.resolvedAt).map((c) => (c.resolvedAt! - c.createdAt) / 1000);
+    const avgResolveSec = durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : null;
+    const humanInterventions = convs.filter((c) => c.owner || c.state === 'HUMAN_HANDOFF').length;
+    const stats = this.reasoning.llmStats;
+    const inTokens = stats?.inputTokens || 0;
+    const outTokens = stats?.outputTokens || 0;
+    const estCostInr = (inTokens / 1000) * this.cfg.inrPer1kInputTokens + (outTokens / 1000) * this.cfg.inrPer1kOutputTokens;
+    const rescued = rescuedConvIds.size;
+    return {
+      totalNdrCases: contacted,
+      customersContacted: contacted,
+      customersResponded: responded,
+      casesResolved: resolved,
+      shipmentsRescued: rescued,
+      rescuePct: contacted ? Math.round((rescued / contacted) * 1000) / 10 : 0,
+      rtoConfirmations: rtos,
+      avgTimeToResolveSec: avgResolveSec,
+      humanInterventions,
+      operations: {
+        total: ops.length,
+        succeeded: succeeded.length,
+        failed: ops.filter((o) => o.status === 'FAILED').length,
+        unknown: ops.filter((o) => o.status === 'UNKNOWN').length,
+        reconciliationRequired: ops.filter((o) => o.status === 'RECONCILIATION_REQUIRED').length,
+      },
+      llm: stats ? {
+        calls: stats.calls, errors: stats.errors, primaryUnavailable: stats.primaryUnavailable,
+        fallbackModelUsed: stats.fallbackModelUsed, lastLatencyMs: stats.lastLatencyMs,
+        inputTokens: inTokens, outputTokens: outTokens,
+      } : null,
+      llmMessagesProcessed: this.llmCalls,
+      estimatedLlmCostInr: Math.round(estCostInr * 100) / 100,
+      costPerRescuedShipmentInr: rescued ? Math.round((estCostInr / rescued) * 100) / 100 : null,
+      storeKind: this.store.kind,
+      tmsKind: this.tms.kind,
+    };
+  }
+}

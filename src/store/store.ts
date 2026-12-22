@@ -1,0 +1,139 @@
+import type { Conversation, Message, Operation, TimelineEvent } from '../types.js';
+
+export interface ShipmentCache {
+  awb: string;
+  brand: string;
+  reasonCode: string;
+  status: string;
+  paymentMode: string;
+  language: string;
+  updatedAt: number;
+}
+
+export interface ConversationFilter {
+  status?: string;
+  reason?: string;
+  state?: string;
+  brand?: string;
+  language?: string;
+  human?: boolean;
+  resolution?: string;
+}
+
+export interface Store {
+  kind: 'memory' | 'postgres';
+  createConversation(c: Conversation): Promise<Conversation>;
+  getConversation(id: string): Promise<Conversation | null>;
+  getConversationByAwb(awb: string, tmsKeyHash: string): Promise<Conversation | null>;
+  getOpenConversationByAwb(awb: string, tmsKeyHash: string): Promise<Conversation | null>;
+  updateConversation(c: Conversation): Promise<void>;
+  listConversations(f?: ConversationFilter): Promise<Conversation[]>;
+  addMessage(m: Message): Promise<Message>;
+  listMessages(conversationId: string): Promise<Message[]>;
+  createOperation(op: Operation): Promise<Operation>;
+  updateOperation(op: Operation): Promise<void>;
+  getOperation(id: string): Promise<Operation | null>;
+  findOperationByIdempotencyKey(key: string): Promise<Operation | null>;
+  listOperations(conversationId?: string): Promise<Operation[]>;
+  addTimeline(e: TimelineEvent): Promise<TimelineEvent>;
+  listTimeline(conversationId: string): Promise<TimelineEvent[]>;
+  upsertShipmentCache(c: ShipmentCache): Promise<void>;
+  getShipmentCache(awb: string): Promise<ShipmentCache | null>;
+  listShipmentCaches(): Promise<ShipmentCache[]>;
+  close(): Promise<void>;
+}
+
+const clone = <T,>(v: T): T => structuredClone(v);
+
+export class MemoryStore implements Store {
+  kind = 'memory' as const;
+  private conversations = new Map<string, Conversation>();
+  private messages = new Map<string, Message[]>();
+  private operations = new Map<string, Operation>();
+  private timeline = new Map<string, TimelineEvent[]>();
+  private caches = new Map<string, ShipmentCache>();
+
+  async createConversation(c: Conversation) {
+    this.conversations.set(c.id, clone(c));
+    if (!this.messages.has(c.id)) this.messages.set(c.id, []);
+    if (!this.timeline.has(c.id)) this.timeline.set(c.id, []);
+    return clone(c);
+  }
+  async getConversation(id: string) {
+    const c = this.conversations.get(id);
+    return c ? clone(c) : null;
+  }
+  async getConversationByAwb(awb: string, keyHash: string) {
+    const found = [...this.conversations.values()]
+      .filter((c) => c.awb === awb && c.tmsKeyHash === keyHash)
+      .sort((a, b) => b.createdAt - a.createdAt)[0];
+    return found ? clone(found) : null;
+  }
+  async getOpenConversationByAwb(awb: string, keyHash: string) {
+    const found = [...this.conversations.values()]
+      .filter((c) => c.awb === awb && c.tmsKeyHash === keyHash && !['RESOLVED', 'RTO_CONFIRMED', 'OPTED_OUT', 'CLOSED_POLITE'].includes(c.state))
+      .sort((a, b) => b.createdAt - a.createdAt)[0];
+    return found ? clone(found) : null;
+  }
+  async updateConversation(c: Conversation) {
+    this.conversations.set(c.id, clone(c));
+  }
+  async listConversations(f: ConversationFilter = {}) {
+    let arr = [...this.conversations.values()];
+    if (f.reason) arr = arr.filter((c) => c.reasonCode === f.reason);
+    if (f.state) arr = arr.filter((c) => c.state === f.state);
+    if (f.brand) arr = arr.filter((c) => c.brand.toLowerCase().includes(f.brand!.toLowerCase()));
+    if (f.language) arr = arr.filter((c) => c.language === f.language);
+    if (f.human) arr = arr.filter((c) => !!c.owner || c.state === 'HUMAN_HANDOFF');
+    return arr.sort((a, b) => b.updatedAt - a.updatedAt).map(clone);
+  }
+  async addMessage(m: Message) {
+    const arr = this.messages.get(m.conversationId) || [];
+    arr.push(clone(m));
+    this.messages.set(m.conversationId, arr);
+    return clone(m);
+  }
+  async listMessages(conversationId: string) {
+    return clone(this.messages.get(conversationId) || []);
+  }
+  async createOperation(op: Operation) {
+    this.operations.set(op.id, clone(op));
+    return clone(op);
+  }
+  async updateOperation(op: Operation) {
+    this.operations.set(op.id, clone(op));
+  }
+  async getOperation(id: string) {
+    const o = this.operations.get(id);
+    return o ? clone(o) : null;
+  }
+  async findOperationByIdempotencyKey(key: string) {
+    const o = [...this.operations.values()].find((x) => x.idempotencyKey === key);
+    return o ? clone(o) : null;
+  }
+  async listOperations(conversationId?: string) {
+    let arr = [...this.operations.values()];
+    if (conversationId) arr = arr.filter((o) => o.conversationId === conversationId);
+    return arr.sort((a, b) => a.createdAt - b.createdAt).map(clone);
+  }
+  async addTimeline(e: TimelineEvent) {
+    const arr = this.timeline.get(e.conversationId) || [];
+    arr.push(clone(e));
+    this.timeline.set(e.conversationId, arr);
+    return clone(e);
+  }
+  async listTimeline(conversationId: string) {
+    return clone(this.timeline.get(conversationId) || []);
+  }
+  async upsertShipmentCache(c: ShipmentCache) {
+    this.caches.set(c.awb, clone(c));
+  }
+  async getShipmentCache(awb: string) {
+    const c = this.caches.get(awb);
+    return c ? clone(c) : null;
+  }
+  async listShipmentCaches() {
+    return [...this.caches.values()].map(clone).sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+  async close() { /* nothing */ }
+}
