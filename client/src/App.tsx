@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, type ChatMessage, type ConversationSummary, type OperationRow, type TimelineRow } from './api.js';
+import { api, getOpsToken, setOpsToken, type ChatMessage, type ConversationSummary, type OperationRow, type TimelineRow } from './api.js';
 
 const REASONS = ['', 'CUSTOMER_NOT_REACHABLE', 'ADDRESS_ISSUE', 'FUTURE_DELIVERY_REQUESTED', 'CUSTOMER_REFUSED', 'COD_NOT_READY'];
 const STATES = ['', 'OPEN', 'COLLECTING', 'AWAITING_CONFIRMATION', 'RESOLVED', 'RTO_CONFIRMED', 'OPTED_OUT', 'CLOSED_POLITE', 'HUMAN_HANDOFF', 'UNRESPONSIVE'];
@@ -38,6 +38,7 @@ export default function App() {
   const chatParam = new URLSearchParams(window.location.search).get('chat');
   const [view, setView] = useState<'ops' | 'customer'>(chatParam ? 'customer' : 'ops');
   const [operator, setOperator] = useState(() => localStorage.getItem('relayra-operator') || 'ops-rhea');
+  const [opsToken, setOpsTokenState] = useState(() => getOpsToken());
   const [health, setHealth] = useState<any>(null);
 
   useEffect(() => { localStorage.setItem('relayra-operator', operator); }, [operator]);
@@ -67,6 +68,12 @@ export default function App() {
             <label className="flex items-center gap-1.5">
               Operator
               <input value={operator} onChange={(e) => setOperator(e.target.value)}
+                className="w-28 rounded-md border border-emerald-700 bg-emerald-950 px-2 py-1 text-white outline-none focus:border-emerald-300" />
+            </label>
+            <label className="flex items-center gap-1.5">
+              Ops token
+              <input value={opsToken} type="password" placeholder="(if configured)"
+                onChange={(e) => { setOpsTokenState(e.target.value); setOpsToken(e.target.value.trim()); }}
                 className="w-28 rounded-md border border-emerald-700 bg-emerald-950 px-2 py-1 text-white outline-none focus:border-emerald-300" />
             </label>
           </div>

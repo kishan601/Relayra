@@ -12,9 +12,21 @@ export interface OperationRow {
 }
 export interface TimelineRow { id: string; event: string; detail: string; at: number }
 
+export function getOpsToken(): string {
+  return localStorage.getItem('relayra-ops-token') || '';
+}
+export function setOpsToken(token: string): void {
+  localStorage.setItem('relayra-ops-token', token);
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getOpsToken();
   const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { 'x-ops-token': token } : {}),
+      ...(init?.headers || {}),
+    },
     ...init,
   });
   const data = await res.json().catch(() => ({}));

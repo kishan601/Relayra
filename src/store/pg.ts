@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import * as schema from '../db/schema.js';
+import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import type { Conversation, Message, Operation, TimelineEvent } from '../types.js';
 import type { ConversationFilter, ShipmentCache, Store } from './store.js';
 
@@ -40,7 +41,7 @@ export class PgStore implements Store {
   private pool: pg.Pool;
   private db: NodePgDatabase<typeof schema>;
 
-  constructor(databaseUrl: string) {
+  constructor(databaseUrl: string, private appSecret = '') {
     this.pool = new pg.Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 3000, max: 10 });
     this.db = drizzle(this.pool, { schema });
   }
@@ -52,7 +53,8 @@ export class PgStore implements Store {
 
   private convRow(c: Conversation) {
     return {
-      id: c.id, awb: c.awb, tmsKeyHash: c.tmsKeyHash, tmsApiKey: c.tmsApiKey, brand: c.brand,
+      id: c.id, awb: c.awb, tmsKeyHash: c.tmsKeyHash,
+      tmsApiKey: encryptSecret(c.tmsApiKey, this.appSecret), brand: c.brand,
       reasonCode: c.reasonCode, language: c.language, state: c.state,
       pending: c.pending ?? null, lastInterpretation: c.lastInterpretation ?? null,
       owner: c.owner, reminderSent: c.reminderSent, createdAt: c.createdAt, updatedAt: c.updatedAt,
@@ -61,7 +63,8 @@ export class PgStore implements Store {
   }
   private fromRow(r: any): Conversation {
     return {
-      id: r.id, awb: r.awb, tmsKeyHash: r.tmsKeyHash, tmsApiKey: r.tmsApiKey, brand: r.brand,
+      id: r.id, awb: r.awb, tmsKeyHash: r.tmsKeyHash,
+      tmsApiKey: decryptSecret(r.tmsApiKey, this.appSecret), brand: r.brand,
       reasonCode: r.reasonCode, language: r.language, state: r.state,
       pending: r.pending ?? null, lastInterpretation: r.lastInterpretation ?? null,
       owner: r.owner ?? null, reminderSent: !!r.reminderSent, createdAt: Number(r.createdAt),

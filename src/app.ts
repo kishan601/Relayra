@@ -40,6 +40,11 @@ export function createApp(deps: {
   });
 
   const fail = (res: Response, err: unknown) => {
+    // Malformed JSON body (body-parser) is a client error, not a server error.
+    const anyErr = err as any;
+    if (anyErr?.type === 'entity.parse.failed' || (err instanceof SyntaxError && anyErr?.status === 400)) {
+      return res.status(400).json({ error: 'Invalid JSON body' });
+    }
     if (err instanceof AppError) return res.status(err.status).json({ error: err.message });
     if (err instanceof TmsError) {
       const status = err.status && err.status >= 400 && err.status < 600 ? err.status : 502;
@@ -58,6 +63,16 @@ export function createApp(deps: {
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, storeKind: store.kind, tmsKind: tms.kind, llmProvider: config.llmProvider, ts: Date.now() });
   });
+
+  // Optional shared-token protection for ops/admin APIs. The competition
+  // evaluator endpoints (/api/eval) are intentionally exempt.
+  const requireOps = (req: Request, res: Response, next: NextFunction) => {
+    if (!config.opsApiToken) return next();
+    const token = req.header('x-ops-token') || '';
+    if (token !== config.opsApiToken) return res.status(401).json({ error: 'Ops token required' });
+    next();
+  };
+  app.use(['/api/conversations', '/api/shipments', '/api/metrics', '/api/brands', '/api/admin'], requireOps);
 
   /* ---------- Competition evaluator contract (exact endpoints) ---------- */
   if (config.enableEvalApi) {
@@ -213,6 +228,9 @@ export function createApp(deps: {
     const conv = await service.startFromNdrEvent(ndr, key);
     res.json({ ndr, conversation_id: conv.id });
   }));
+
+  // JSON 404 for unknown API routes (instead of Express' HTML default).
+  app.use('/api', (req, res) => res.status(404).json({ error: `Not found: ${req.method} ${req.originalUrl}` }));
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => fail(res, err));
 
