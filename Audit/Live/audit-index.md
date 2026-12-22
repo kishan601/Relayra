@@ -1,8 +1,6 @@
 # Audit Index (Live)
 
-Active audit:
-
-- `phase-14.md` — AI provider management & runtime independence. **P14-A complete with limitations; P14-B (Settings → AI Providers UI) not started.**
+No active audit.
 
 Canonical closed records (one document per phase):
 
@@ -18,5 +16,6 @@ Canonical closed records (one document per phase):
 - `Audit/Closed/phase-11.md` — brand configuration correctness.
 - `Audit/Closed/phase-12.md` — production deployment verification.
 - `Audit/Closed/phase-13.md` — final competition evaluator acceptance.
+- `Audit/Closed/phase-14.md` — AI provider management & runtime independence (P14-A + P14-B).
 
 There is no Phase 1 audit document: none was ever produced, and one has not been fabricated.

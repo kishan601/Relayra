@@ -97,6 +97,90 @@ Lightweight local models may misclassify intents (mitigated by deterministic-fir
 clarifying questions, never by executing speculative actions). Provider credentials in the database
 depend on `APP_SECRET` secrecy and stability.
 
-## 12. Final disposition
+## 12. Final disposition (P14-A)
 **P14-A: COMPLETE WITH LIMITATIONS.** P14 overall remains **IN PROGRESS** (P14-B pending), so this
 document stays in `Audit/Live/` until P14-B is delivered and verified.
+
+---
+
+# P14-B — Settings → AI Providers interface
+
+## 13. Objective and requirements (P14-B)
+Dedicated Settings page for the complete provider-management experience, reusing the P14-A storage
+and authenticated APIs: profile CRUD (NVIDIA NIM / LM Studio / custom), model discovery + manual
+registration, credential create/replace/preserve, connection + inference diagnostics, active
+provider/model selection, runtime switching without restart, health/provenance display, safe
+lifecycle handling. Manual switching only; no automatic failover.
+
+## 14. UI structure and components
+- Navigation: header gains **Settings** alongside Ops Console and Customer Chat (`client/src/App.tsx`).
+- `client/src/settings/ProvidersSettings.tsx` — page container: loads `GET /api/admin/ai-providers`,
+  shows the active inference card (profile/type/model or environment default), refresh, "Add provider",
+  per-profile cards, and explicit guidance for `401` (enter ops token) and `503` (server has no
+  `OPS_API_TOKEN`).
+- `client/src/settings/ProviderForm.tsx` — create/edit form (name, type, base URL, write-only API key,
+  model, fallback model, enabled). Type selection supplies endpoint defaults; credentials are never
+  pre-filled and are cleared after save.
+- `client/src/settings/ProviderCard.tsx` — profile summary (type, ACTIVE/DISABLED, "credential stored",
+  capability flags), actions (Test connection, Activate with discovered-model selector, Edit,
+  Enable/Disable, Delete), and a diagnostics panel (reachable, inference, latency, model availability,
+  discovered models, error class/message).
+- `client/src/api.ts` — typed provider client (list/create/update/remove/test/activate/reload) using the
+  existing ops-token header; no new storage layer.
+
+## 15. API integration
+All operations use the existing authenticated endpoints (`/api/admin/ai-providers…`). Model discovery
+comes from the `test` diagnostics (`models[]`) and is exposed as a selectable list; manual model ids
+remain accepted. Activation validates the endpoint and model server-side. No client-side persistence
+of provider data or credentials (only the ops token and operator name stay in local storage).
+
+## 16. Acceptance criteria and results
+| Criterion | Result | Evidence |
+|---|---|---|
+| Profile CRUD through the UI | PASS | E2E "create, test and activate a provider profile" |
+| Model discovery + manual registration | PASS | discovered model list shown after test; manual input accepted |
+| Credential create/replace/preserve | PASS | API checks (preserve on edit, replace on supply); E2E redaction check |
+| Connection + inference diagnostics | PASS | E2E diagnostics panel (`reachable: true`, inference); API check `inferenceOk` |
+| Active provider/model selection | PASS | E2E ACTIVE badge + active card |
+| Runtime switching without restart | PASS | two-process check: B adopts A's switch, no restart |
+| Health/provenance display | PASS | active card + per-response `modelsUsed` surfaced in metrics |
+| Safe delete/disable of active profile | PASS | E2E 409 message; API 409 checks |
+| Reuse existing Postgres storage/APIs | PASS | no new persistence layer introduced |
+| Manual switching, no failover | PASS | router never switches on failure (falls back to deterministic reasoning only) |
+| Failed test cannot activate | PASS | E2E + API 422 |
+| Unavailable provider / expired credentials in UI | PASS | E2E dead endpoint + HTTP 401 diagnostics |
+| Credential redaction throughout UI/API | PASS | E2E asserts secret absent from DOM; API checks |
+| Two independent backend processes | PASS | `scripts/provider-multi-instance-check.mjs` 5/5 |
+| Existing regressions preserved | PASS | checks 43/43, eval 300/300, client `tsc -b`, E2E 16/16 (server unchanged; P14-A Neon persistence/live-TMS evidence retained) |
+
+## 17. Findings (P14-B)
+| ID | Severity | Finding | Action |
+|---|---|---|---|
+| P14-B-01 | Informational | The Settings page is unusable by design without `OPS_API_TOKEN` (503) and shows explicit guidance; this is the required fail-closed behaviour, not a defect | Accepted |
+| P14-B-02 | Informational | Provider/model data is not stored client-side; only the ops token and operator name are local | Accepted |
+| P14-B-03 | Low | Browser acceptance is Chromium-only at two viewports | Accepted |
+| P14-B-04 | Informational | The LM Studio 4B model's Tamil intent mislabel from P14-A remains a model capability limitation, not a UI/adapter defect | Accepted |
+
+## 18. Tests executed (P14-B)
+| Test | Environment | Result |
+|---|---|---|
+| Browser E2E (settings flows included) | Chromium, real backend, mock provider | **16/16 PASS** |
+| Two-process provider switching | 2 real backend processes sharing Neon, 2 mock providers | **5/5 PASS** |
+| Engineering checks | In-process | **43/43 PASS** |
+| Client TypeScript | Static | PASS |
+| Deterministic evaluation | Simulator | **300/300** (server unchanged; P14-A run) |
+| Neon persistence (incl. provider profiles) | Actual Neon | **20/20** (P14-A run; storage unchanged) |
+
+## 19. Remaining limitations (P14 overall)
+- Browser tests cover Chromium at two viewports only; no screen-reader or cross-browser run.
+- Multi-process provider switching was tested with two processes on one host against Neon; not a
+  multi-host deployment.
+- Local model quality varies; the 4B model mislabels some Tamil intents (deterministic parser remains
+  the safe fallback; the agent asks instead of acting when uncertain).
+- DNS-rebinding protection is validation-per-TTL plus redirect blocking, not address pinning.
+- No voice channel; no public deployment URL (owner action).
+
+## 20. Final disposition
+**P14-A: COMPLETE WITH LIMITATIONS. P14-B: COMPLETE WITH LIMITATIONS. PHASE 14: CLOSED.**
+Every P14-B acceptance criterion has executed evidence, and the complete interface is backed by the
+same Postgres profile storage and authenticated APIs introduced in P14-A.
