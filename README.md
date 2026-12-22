@@ -68,7 +68,11 @@ key per conversation, which the server uses for that conversation's TMS calls.
 | `NVIDIA_MODEL` | `nvidia/nemotron-3-ultra-550b-a55b` | Mandated model (see note below) |
 | `NVIDIA_FALLBACK_MODEL` | `qwen/qwen4-35b-a3b` | Used only if the primary model is unavailable for the account |
 | `LLM_PROVIDER` | `nvidia` | `nvidia` \| `deterministic` \| `mock` |
-| `DATABASE_URL` | — | Postgres (Drizzle). If unset/unreachable, an in-memory store is used so evaluator endpoints never block on DB |
+| `DATABASE_URL` | — | Postgres/Neon (Drizzle), pooled connection string for the app |
+| `DATABASE_URL_DIRECT` | — | Direct (non-pooled) endpoint used by migrations (`drizzle-kit`) |
+| `DATABASE_SSL_CA` | — | Optional CA (PEM) for verify-full TLS; Neon URLs with `sslmode=require` already use TLS |
+| `APP_SECRET` | — | Encrypts TMS keys at rest (AES-256-GCM). **Required in production**; changing it makes existing encrypted keys unreadable |
+| `ALLOW_MEMORY_STORE` | `false` | Explicit opt-in for the volatile in-memory store (dev/demo only). Without it Relayra refuses to start when the DB is unavailable |
 | `ENABLE_EVAL_API` | `true` | Keep enabled for evaluation |
 | `REMINDER_AFTER_MINUTES` | `120` | One reminder, then hand to ops |
 | `POLL_NDR_MINUTES` | `0` | Set >0 (with `TMS_API_KEY`) to poll open NDRs |
@@ -138,7 +142,7 @@ npx tsx scripts/llm-novel-check.ts   # novel-phrasing check of the NVIDIA reason
 
 Current results: **eval harness 300/300 (100%)** — en 94/94, hi 69/69,
 hinglish 88/88, ta 49/49; **checks 23/23**; **live TMS 6/6**; **Postgres restart
-persistence 12/12** (`node scripts/persistence-check.mjs` with `DATABASE_URL`).
+persistence 16/16** (`node scripts/persistence-check.mjs` with `DATABASE_URL`; run against Neon in Phase 3).
 An independent audit (findings, remediation and evidence) lives under `Audit/`.
 
 > Note: on this Windows dev machine, Rollup's native `.node` binary is blocked by
