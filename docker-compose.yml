@@ -1,0 +1,39 @@
+services:
+  app:
+    build: .
+    ports:
+      - "8787:8787"
+    environment:
+      PORT: "8787"
+      TMS_PROVIDER: competition
+      TMS_BASE_URL: https://d2fx6o52qv8n2b.cloudfront.net
+      TMS_API_KEY: ${TMS_API_KEY:-}
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+      NVIDIA_MODEL: nvidia/nemotron-3-ultra-550b-a55b
+      LLM_PROVIDER: nvidia
+      DATABASE_URL: postgres://relayra:relayra@db:5432/relayra
+      ENABLE_EVAL_API: "true"
+      REMINDER_AFTER_MINUTES: ${REMINDER_AFTER_MINUTES:-120}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: relayra
+      POSTGRES_PASSWORD: relayra
+      POSTGRES_DB: relayra
+    ports:
+      - "5432:5432"
+    volumes:
+      - relayra-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U relayra -d relayra"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  relayra-pg:

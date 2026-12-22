@@ -1,0 +1,11 @@
+node_modules/
+dist/
+1797841775583-dellivery_pack_v1.1/
+TMS Sandbox/
+README.md.txt
+.env
+client/node_modules/
+client/dist/
+*.log
+coverage/
+drizzle/meta/_journal.json.bak

@@ -1,0 +1,11 @@
+node_modules
+client/node_modules
+dist
+client/dist
+.git
+.env
+*.log
+coverage
+1797841775583-dellivery_pack_v1.1
+TMS Sandbox
+README.md.txt
