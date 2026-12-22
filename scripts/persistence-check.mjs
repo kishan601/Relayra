@@ -145,6 +145,40 @@ try {
     check('TMS key encrypted at rest (AES-256-GCM), not plaintext', raw.startsWith('enc:v1:') && !raw.startsWith('tms_'));
   }
 
+  // AI provider profile persistence (P14): stored in Postgres, credential encrypted at rest.
+  {
+    const { PgStore } = await import('../dist/store/pg.js');
+    const { encryptSecret, decryptSecret } = await import('../dist/lib/crypto.js');
+    const reader = new PgStore(DATABASE_URL, process.env.APP_SECRET || '');
+    await reader.init();
+    const profId = `audit-prof-${Date.now()}`;
+    const now = Date.now();
+    const secret = process.env.APP_SECRET || '';
+    const keyPlain = 'audit-dummy-provider-key';
+    await reader.upsertProviderProfile({
+      id: profId, name: `Audit ${now}`, type: 'lmstudio', baseUrl: 'http://127.0.0.1:1234/v1',
+      apiKeyEnc: secret ? encryptSecret(keyPlain, secret, 'ai-provider') : null,
+      model: 'audit-model', fallbackModel: null, enabled: true, createdAt: now, updatedAt: now,
+    });
+    await reader.setActiveProvider(profId, 'audit-model');
+    const second = new PgStore(DATABASE_URL, process.env.APP_SECRET || '');
+    await second.init();
+    const back = await second.getProviderProfile(profId);
+    check('provider profile survives a new connection', back?.name === `Audit ${now}` && back?.model === 'audit-model');
+    const active = await second.getActiveProvider();
+    check('active provider selection persisted', active.profileId === profId && active.model === 'audit-model');
+    if (secret) {
+      const rawRow = await pool.query('SELECT api_key_enc FROM ai_provider_profiles WHERE id = $1', [profId]);
+      const raw = String(rawRow.rows[0]?.api_key_enc || '');
+      check('provider credential encrypted at rest (purpose-separated)', raw.startsWith('enc:v1:') && !raw.includes(keyPlain));
+      check('provider credential decrypts with APP_SECRET', decryptSecret(raw, secret, 'ai-provider') === keyPlain);
+    }
+    await reader.deleteProviderProfile(profId);
+    await reader.setActiveProvider(null, null);
+    await reader.close();
+    await second.close();
+  }
+
   // Cross-connection atomic claim: two independent DB connections (as two instances would be)
   // must never both execute the same operation.
   {

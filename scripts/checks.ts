@@ -559,6 +559,172 @@ async function main() {
     ok('duplicate start resumes same conversation');
   }
 
+  /* ---------------- Phase 14: AI provider management ---------------- */
+
+  // SSRF-aware endpoint validation.
+  {
+    const { validateProviderUrl } = await import('../src/lib/net.js');
+    const allowed = async (type: string, url: string, hosts: string[] = []) => (await validateProviderUrl(type as any, url, hosts)).ok;
+    assert.equal(await allowed('lmstudio', 'http://127.0.0.1:1234/v1'), true); // loopback allowed for LM Studio
+    assert.equal(await allowed('lmstudio', 'http://[::1]:1234/v1'), true); // IPv6 loopback
+    assert.equal(await allowed('lmstudio', 'http://192.168.1.20:1234/v1'), true); // private LAN for LM Studio
+    assert.equal(await allowed('lmstudio', 'http://169.254.169.254/latest/meta-data'), false); // metadata always blocked
+    assert.equal(await allowed('lmstudio', 'http://[::ffff:169.254.169.254]/'), false); // IPv4-mapped metadata
+    assert.equal(await allowed('custom', 'http://127.0.0.1:9999/v1'), false); // private not allowed for custom
+    assert.equal(await allowed('custom', 'http://127.0.0.1:9999/v1', ['127.0.0.1']), false); // http still rejected
+    assert.equal(await allowed('custom', 'https://127.0.0.1/v1', ['127.0.0.1']), true); // allow-listed private host
+    assert.equal(await allowed('custom', 'https://10.1.2.3/v1'), false);
+    assert.equal(await allowed('nvidia', 'http://example.com/v1'), false); // https required
+    assert.equal(await allowed('nvidia', 'ftp://example.com/v1'), false); // scheme
+    assert.equal(await allowed('nvidia', 'https://user:pass@example.com/v1'), false); // userinfo
+    ok('P14 SSRF validation (metadata, IPv6/mapped, allow-list, scheme/userinfo)');
+  }
+
+  // Key separation: AI credentials cannot be decrypted with the TMS context (and vice versa).
+  {
+    const { encryptSecret, decryptSecret } = await import('../src/lib/crypto.js');
+    const enc = encryptSecret('sk-provider-secret', 'audit-secret', 'ai-provider');
+    assert.equal(decryptSecret(enc, 'audit-secret', 'ai-provider'), 'sk-provider-secret');
+    let threw = false;
+    try { decryptSecret(enc, 'audit-secret', 'tms'); } catch { threw = true; }
+    assert.equal(threw, true);
+    const tmsEnc = encryptSecret('tms-key', 'audit-secret');
+    assert.equal(decryptSecret(tmsEnc, 'audit-secret'), 'tms-key'); // existing TMS context unchanged
+    ok('P14 credential encryption: AEAD round-trip + purpose separation');
+  }
+
+  // Admin API is fail-closed and profile lifecycle is safe.
+  {
+    const http = await import('node:http');
+    const mockCalls: any[] = [];
+    const mock = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => { body += d; });
+      req.on('end', () => {
+        if ((req.url || '').endsWith('/models')) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ data: [{ id: 'mock-model' }] }));
+          return;
+        }
+        if ((req.url || '').endsWith('/chat/completions')) {
+          const j = JSON.parse(body || '{}');
+          mockCalls.push(j);
+          const probe = JSON.stringify(j.messages || []).includes('single word: ok');
+          const content = probe ? 'ok' : JSON.stringify({ intent: 'RESCHEDULE_REQUESTED', language: 'en', confidence: 0.95, slot: 'morning', day_offset: 1 });
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ model: 'mock-model', choices: [{ message: { content } }], usage: { prompt_tokens: 10, completion_tokens: 5 } }));
+          return;
+        }
+        res.writeHead(404); res.end('{}');
+      });
+    });
+    await new Promise<void>((r) => mock.listen(0, '127.0.0.1', r));
+    const mockPort = (mock.address() as any).port;
+    const mockBase = `http://127.0.0.1:${mockPort}/v1`;
+
+    // Fail closed without OPS_API_TOKEN (main runtime has no token).
+    assert.equal((await request(app).get('/api/admin/ai-providers')).status, 503);
+    assert.equal((await request(app).post('/api/admin/ai-providers').send({})).status, 503);
+
+    const rt2 = await buildRuntime(defaultConfig({ opsApiToken: 'audit-token', appSecret: 'audit-secret', llmProvider: 'nvidia' }));
+    try {
+      const T = { 'x-ops-token': 'audit-token' };
+      assert.equal((await request(rt2.app).get('/api/admin/ai-providers')).status, 401);
+      assert.equal((await request(rt2.app).get('/api/admin/ai-providers').set('x-ops-token', 'wrong')).status, 401);
+
+      const created = await request(rt2.app).post('/api/admin/ai-providers').set(T)
+        .send({ name: 'Local Mock', type: 'lmstudio', baseUrl: mockBase, model: 'mock-model' });
+      assert.equal(created.status, 201, JSON.stringify(created.body));
+      const id = created.body.id;
+      assert.equal(created.body.hasApiKey, false);
+      assert.equal('apiKey' in created.body, false); // redacted: no plaintext or ciphertext field
+      assert.equal('apiKeyEnc' in created.body, false);
+
+      assert.equal((await request(rt2.app).post('/api/admin/ai-providers').set(T)
+        .send({ name: 'Local Mock', type: 'lmstudio', baseUrl: mockBase, model: 'mock-model' })).status, 409);
+      assert.equal((await request(rt2.app).post('/api/admin/ai-providers').set(T)
+        .send({ name: 'Bad', type: 'custom', baseUrl: 'https://169.254.169.254/v1', model: 'x' })).status, 422);
+
+      const diag = await request(rt2.app).post(`/api/admin/ai-providers/${id}/test`).set(T);
+      assert.equal(diag.status, 200);
+      assert.equal(diag.body.reachable, true);
+      assert.equal(diag.body.modelAvailable, true);
+      assert.equal(diag.body.inferenceOk, true);
+
+      assert.equal((await request(rt2.app).post(`/api/admin/ai-providers/${id}/activate`).set(T)
+        .send({ model: 'not-loaded' })).status, 422);
+      const act = await request(rt2.app).post(`/api/admin/ai-providers/${id}/activate`).set(T).send({});
+      assert.equal(act.status, 200, JSON.stringify(act.body));
+      assert.equal(act.body.active.profileId, id);
+
+      assert.equal((await request(rt2.app).delete(`/api/admin/ai-providers/${id}`).set(T)).status, 409);
+      assert.equal((await request(rt2.app).put(`/api/admin/ai-providers/${id}`).set(T)
+        .send({ name: 'Local Mock', type: 'lmstudio', baseUrl: mockBase, model: 'mock-model', enabled: false })).status, 409);
+
+      // a second instance (separate router over the same store) adopts the change
+      const { ProviderRouter } = await import('../src/llm/router.js');
+      const { buildEnvProvider } = await import('../src/runtime.js');
+      const routerB = new ProviderRouter({
+        store: rt2.store, appSecret: 'audit-secret', ttlMs: 5000,
+        envDefault: buildEnvProvider(rt2.config)!, timeoutMs: 20000,
+      });
+      const descB = await routerB.describe();
+      assert.equal(descB.profileId, id);
+      const provB = await routerB.resolve();
+      assert.equal(provB.name, 'lmstudio');
+
+      // real conversation through the activated profile (mock server = live HTTP inference path)
+      const ndr = await rt2.tms.createSandboxNdr('simulator', { reason_code: 'CUSTOMER_NOT_REACHABLE' });
+      const startRes = await request(rt2.app).post('/api/eval/conversations').send({ awb: ndr.awb, tms_api_key: 'simulator' });
+      assert.equal(startRes.status, 200);
+      const cid = startRes.body.conversation_id;
+      const before = mockCalls.length;
+      // ambiguous message -> the deterministic parser is not confident -> the LLM (mock) is consulted
+      const msg = await request(rt2.app).post(`/api/eval/conversations/${cid}/messages`).send({ text: 'hmm okay' });
+      assert.equal(msg.status, 200);
+      assert.ok(mockCalls.length > before, 'mock inference was called');
+      assert.match(msg.body.messages.map((m: any) => m.text).join(' '), /confirm/i);
+      const metrics2 = await request(rt2.app).get('/api/metrics').set(T);
+      assert.ok(metrics2.body.llm?.modelsUsed?.['mock-model'] > 0, 'provenance recorded for mock model');
+
+      const dead = await request(rt2.app).post('/api/admin/ai-providers').set(T)
+        .send({ name: 'Dead', type: 'lmstudio', baseUrl: 'http://127.0.0.1:9/v1', model: 'x' });
+      assert.equal(dead.status, 201);
+      assert.equal((await request(rt2.app).post(`/api/admin/ai-providers/${dead.body.id}/activate`).set(T).send({})).status, 422);
+
+      assert.equal((await request(rt2.app).post('/api/admin/ai-providers/reload').set(T).send({})).status, 200);
+      ok('P14 provider management: fail-closed auth, CRUD, redaction, diagnostics, lifecycle, cross-instance adoption, mock inference');
+    } finally {
+      mock.close();
+      await rt2.store.close();
+    }
+  }
+
+  // A dead active provider degrades to the deterministic parser, never to an unsafe TMS action.
+  {
+    const rt3 = await buildRuntime(defaultConfig({ llmProvider: 'nvidia', appSecret: 'audit-secret' }));
+    try {
+      const now = Date.now();
+      await rt3.store.upsertProviderProfile({
+        id: 'dead-profile', name: 'Dead', type: 'lmstudio', baseUrl: 'http://127.0.0.1:9/v1', apiKeyEnc: null,
+        model: 'x', fallbackModel: null, enabled: true, createdAt: now, updatedAt: now,
+      });
+      await rt3.store.setActiveProvider('dead-profile', 'x');
+      await rt3.router!.invalidate();
+      const ndr = await rt3.tms.createSandboxNdr('simulator', { reason_code: 'CUSTOMER_NOT_REACHABLE', language: 'hinglish' });
+      const startRes = await request(rt3.app).post('/api/eval/conversations').send({ awb: ndr.awb, tms_api_key: 'simulator' });
+      const cid = startRes.body.conversation_id;
+      // incomplete request (no slot) -> low confidence -> LLM attempted on the dead provider -> deterministic fallback
+      const msg = await request(rt3.app).post(`/api/eval/conversations/${cid}/messages`).send({ text: 'parso subah' });
+      assert.equal(msg.status, 200);
+      assert.match(msg.body.messages.map((m: any) => m.text).join(' '), /subah|morning|slot|समय|நேரம்/i);
+      assert.equal((rt3.tms as SimulatorTmsProvider).shipmentSnapshot(ndr.awb)?.next_attempt, null); // no write before confirm
+      ok('P14 unavailable active provider degrades safely to deterministic reasoning');
+    } finally {
+      await rt3.store.close();
+    }
+  }
+
   console.log(`\nAll ${passed} checks passed.`);
   await rt.store.close();
 }
