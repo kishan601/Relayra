@@ -9,3 +9,5 @@ client/dist/
 *.log
 coverage/
 drizzle/meta/_journal.json.bak
+
+*.tsbuildinfo
