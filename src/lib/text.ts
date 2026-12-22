@@ -40,6 +40,19 @@ export function detectLanguage(text: string): Lang {
   return 'en';
 }
 
+/**
+ * Decide the conversation language from the latest customer message.
+ * Script (Devanagari/Tamil/romanised Hindi) is authoritative; an LLM label may
+ * only refine Latin-script text between English and Hinglish, never force hi/ta.
+ */
+export function resolveLanguage(current: Lang, text: string, interpLang: Lang, confidence: number): Lang {
+  const detected = detectLanguage(text);
+  if (detected !== 'en') return detected;
+  if (interpLang === 'hinglish') return 'hinglish';
+  if (interpLang === 'en' && confidence >= 0.8) return 'en';
+  return current;
+}
+
 export function normalizeLang(v?: string | null): Lang {
   if (!v) return 'en';
   const s = v.toLowerCase();

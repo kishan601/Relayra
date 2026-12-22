@@ -7,9 +7,10 @@ import { TmsError } from '../tms/client.js';
 import type { Store } from '../store/store.js';
 import { ReasoningService } from '../llm/reasoning.js';
 import {
-  addDaysIST, detectLanguage, firstName, humanDate, isSixDigitPin,
-  istToday, normalizeLang, validateAttemptDate,
+  addDaysIST, firstName, humanDate, isSixDigitPin,
+  istToday, normalizeLang, resolveLanguage, validateAttemptDate,
 } from '../lib/text.js';
+import { isStopMessage } from '../llm/deterministic.js';
 import { formatAddress as _fa, openingMessage, slotLabel, tpl } from '../lib/templates.js';
 import { actionAllowed } from '../config/brands.js';
 
@@ -164,6 +165,12 @@ export class ConversationService {
       await this.store.updateConversation(conv);
       return []; // STOP already honoured — send nothing more, ever.
     }
+    // STOP is a legal right: honour it immediately regardless of ownership or state.
+    if (isStopMessage(text)) {
+      const reply = await this.handleOptOut(conv);
+      await this.store.updateConversation(conv);
+      return [reply];
+    }
     if (conv.owner) {
       await this.timeline(conv, 'CUSTOMER_REPLIED', 'human-owned conversation; automation paused');
       await this.store.updateConversation(conv);
@@ -186,25 +193,17 @@ export class ConversationService {
       context: { reasonCode: conv.reasonCode, brand: conv.brand, pendingType: conv.pending?.type ?? null, language: conv.language },
     });
     conv.lastInterpretation = interp;
-    // language: script of latest confident message wins (preserve hi/ta/hinglish)
-    const detected = detectLanguage(text);
-    if (detected !== 'en' || interp.confidence < 0.6) {
-      if (detected !== 'en') conv.language = detected;
-    } else if (interp.language !== detected && detected === 'en' && interp.confidence >= 0.8) {
-      conv.language = interp.language === 'hinglish' ? 'hinglish' : 'en';
-    }
-    if (detected === 'en' && interp.intent !== 'UNCLEAR') conv.language = interp.language;
+    // Script detection decides for Devanagari/Tamil; a model label can only
+    // refine Latin-script messages (en <-> hinglish), never force hi/ta.
+    conv.language = resolveLanguage(conv.language, text, interp.language, interp.confidence);
     await this.timeline(conv, 'CUSTOMER_REPLIED', `intent=${interp.intent} lang=${conv.language} conf=${interp.confidence.toFixed(2)} src=${interp.source}`);
     const T = tpl(conv.language);
     const replies: string[] = [];
     const say = async (msg: string) => { replies.push(msg); await this.agentSay(conv, msg); };
 
-    /* ---- STOP / opt-out (immediate, idempotent) ---- */
+    /* ---- opt-out detected by the interpreter (non-"STOP" wording) ---- */
     if (interp.intent === 'OPT_OUT') {
-      await this.doOptOut(conv);
-      await say(T.optOut);
-      conv.state = 'OPTED_OUT';
-      conv.pending = null; conv.resolvedAt = Date.now();
+      await say(await this.handleOptOut(conv));
       await this.store.updateConversation(conv);
       return replies;
     }
@@ -366,7 +365,13 @@ export class ConversationService {
         conv.pending = { type: 'ADDRESS_UPDATE', address: merged };
         conv.state = 'COLLECTING';
         await this.timeline(conv, 'PINCODE_REJECTED_FORMAT', bad);
-        return T.askPincodeCorrect(bad);
+        const msg = T.askPincodeCorrect(bad);
+        if (conv.invalidPinAttempts >= 3) {
+          conv.state = 'HUMAN_HANDOFF';
+          await this.timeline(conv, 'TOO_MANY_INVALID_PINCODES', `after ${conv.invalidPinAttempts} attempts`);
+          return `${msg} ${T.humanHandoff}`;
+        }
+        return msg;
       }
       let serviceable: boolean | null = null;
       try {
@@ -380,7 +385,13 @@ export class ConversationService {
         conv.pending = { type: 'ADDRESS_UPDATE', address: merged };
         conv.state = 'COLLECTING';
         await this.timeline(conv, 'PINCODE_NOT_SERVICEABLE', bad);
-        return T.pinNotServiceable(bad);
+        const msg = T.pinNotServiceable(bad);
+        if (conv.invalidPinAttempts >= 3) {
+          conv.state = 'HUMAN_HANDOFF';
+          await this.timeline(conv, 'TOO_MANY_INVALID_PINCODES', `after ${conv.invalidPinAttempts} attempts`);
+          return `${msg} ${T.humanHandoff}`;
+        }
+        return msg;
       }
       // serviceable===null (TMS unreachable): proceed to confirmation; TMS write itself verifies and 422s if bad.
     }
@@ -395,6 +406,25 @@ export class ConversationService {
   }
 
   /* ---------------- operation execution with reconciliation ---------------- */
+
+  /**
+   * Honour an opt-out: suppress locally no matter what, and write the TMS
+   * opt-out idempotently (best-effort, recorded on failure). Returns the single
+   * confirmation message; nothing is sent afterwards.
+   */
+  private async handleOptOut(conv: Conversation): Promise<string> {
+    try {
+      await this.doOptOut(conv);
+    } catch (e) {
+      await this.timeline(conv, 'OPT_OUT_TMS_FAILED', (e as Error).message).catch(() => undefined);
+    }
+    conv.state = 'OPTED_OUT';
+    conv.pending = null;
+    conv.owner = null;
+    conv.resolvedAt = conv.resolvedAt ?? Date.now();
+    await this.timeline(conv, 'OPTED_OUT', 'customer requested no further contact');
+    return tpl(conv.language).optOut;
+  }
 
   private async doOptOut(conv: Conversation): Promise<void> {
     const idem = `optout:${conv.id}`;
@@ -509,7 +539,11 @@ export class ConversationService {
 
     let op = await this.store.findOperationByIdempotencyKey(idem);
     if (op && op.status === 'SUCCEEDED') {
-      return this.successReply(conv, null);
+      // Already executed (e.g. confirmed before a restart): keep local state consistent.
+      conv.pending = null;
+      conv.resolvedAt = conv.resolvedAt ?? Date.now();
+      conv.state = pending.type === 'RTO_CONFIRM' ? 'RTO_CONFIRMED' : 'RESOLVED';
+      return this.successReply(conv, null, pending);
     }
     if (!op) {
       op = await this.store.createOperation({
@@ -601,6 +635,7 @@ export class ConversationService {
   async sendReminder(conversationId: string): Promise<{ sent: boolean; handedOff: boolean }> {
     return this.withLock(conversationId, async () => {
       const conv = await this.getConversation(conversationId);
+      if (conv.state === 'UNRESPONSIVE') return { sent: false, handedOff: true };
       if (CLOSED_STATES.includes(conv.state) || conv.owner) return { sent: false, handedOff: false };
       const T = tpl(conv.language);
       if (!conv.reminderSent) {
@@ -645,6 +680,7 @@ export class ConversationService {
   async operatorMessage(conversationId: string, operator: string, text: string): Promise<Message> {
     return this.withLock(conversationId, async () => {
       const conv = await this.getConversation(conversationId);
+      if (conv.state === 'OPTED_OUT') throw new AppError(409, 'Customer opted out (STOP); no further messages may be sent');
       if (!conv.owner) { conv.owner = operator; conv.state = 'HUMAN_HANDOFF'; }
       else if (conv.owner !== operator) throw new AppError(409, `Conversation owned by ${conv.owner}`);
       const m = await this.store.addMessage({
