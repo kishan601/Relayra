@@ -1,6 +1,8 @@
 # Audit Index (Live)
 
-No active audit.
+Active audit:
+
+- `phase-14.md` — AI provider management & runtime independence. **P14-A complete with limitations; P14-B (Settings → AI Providers UI) not started.**
 
 Canonical closed records (one document per phase):
 
