@@ -57,9 +57,24 @@ async function main() {
     void poll();
   }
 
-  app.listen(config.port, () => {
+  const server = app.listen(config.port, () => {
     console.log(`[relayra] listening on :${config.port} store=${store.kind} tms=${tms.kind} llm=${config.llmProvider} model=${config.nvidiaModel}`);
   });
+
+  // Graceful shutdown: stop accepting requests, then release DB connections.
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[relayra] ${signal} received; shutting down`);
+    clearInterval(ticker);
+    server.close();
+    try { await store.close(); } catch { /* ignore */ }
+    process.exit(0);
+  };
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGBREAK', () => void shutdown('SIGBREAK')); // Windows Ctrl+Break
 }
 
 main().catch((e) => {
