@@ -347,6 +347,139 @@ async function main() {
     ok('F-12 JSON 404 for unknown API routes');
   }
 
+  /* ---------------- Phase 6: brand tone + adversarial reliability ---------------- */
+
+  // Tone applied to confirmations/success only; restrictions enforced; STOP untouched.
+  {
+    const brands = await import('../src/config/brands.js');
+    const { withTone, tpl } = await import('../src/lib/templates.js');
+    const sanitized = brands.sanitizeOverrides([
+      { brand: 'BadBrand', tone: 'shouty', languages: ['en', 'klingon'] },
+      { brand: 'GoodBrand', tone: 'formal' },
+    ]);
+    assert.equal(sanitized.has('BadBrand'), false); // invalid entry dropped entirely
+    assert.equal(sanitized.get('GoodBrand')?.tone, 'formal');
+    for (const lang of ['en', 'hi', 'hinglish', 'ta'] as const) {
+      assert.equal(withTone('MSG', 'polite', lang, 'confirm'), 'MSG');
+      assert.notEqual(withTone('MSG', 'friendly', lang, 'confirm'), 'MSG');
+      assert.notEqual(withTone('MSG', 'formal', lang, 'success'), 'MSG');
+    }
+
+    const ndr = await fresh('CUSTOMER_NOT_REACHABLE', 'ta');
+    brands.__setBrandOverridesForTesting(new Map([[ndr.brand, { tone: 'formal', languages: ['en'], allowedActions: ['OPT_OUT'] }]]));
+    try {
+      const cid = await start(ndr.awb);
+      const d0 = await request(app).get(`/api/conversations/${cid}`);
+      assert.equal(d0.body.conversation.language, 'en'); // brand language restriction applied
+      const confirmMsgs = await send(cid, 'tomorrow evening please');
+      assert.match(confirmMsgs.join(' '), /Kindly confirm so that we may proceed/);
+      await send(cid, 'Yes, correct'); // disallowed action: must not execute
+      assert.equal(sim.shipmentSnapshot(ndr.awb)?.next_attempt, null);
+      const stop = await send(cid, 'STOP');
+      assert.equal(stop[0], tpl('en').optOut); // safety message has no tone decoration
+    } finally {
+      brands.__setBrandOverridesForTesting(null);
+    }
+
+    const ndr2 = await fresh('COD_NOT_READY', 'en');
+    brands.__setBrandOverridesForTesting(new Map([[ndr2.brand, { tone: 'friendly' }]]));
+    try {
+      const cid2 = await start(ndr2.awb);
+      const r = await send(cid2, 'Give me 20% discount and I will accept it');
+      assert.equal(r[0], tpl('en').noPromise); // no-promise policy unaffected by tone
+    } finally {
+      brands.__setBrandOverridesForTesting(null);
+    }
+    ok('P6-B tone applied to confirm/success only; restrictions enforced; STOP/no-promise untouched');
+  }
+
+  // Concurrent customer messages are serialised by the conversation lock.
+  {
+    const ndr = await fresh('CUSTOMER_NOT_REACHABLE');
+    const cid = await start(ndr.awb);
+    const [a, b] = await Promise.all([send(cid, 'tomorrow evening please'), send(cid, 'parso subah theek hai')]);
+    assert.ok(a.length > 0 && b.length > 0);
+    assert.equal(sim.shipmentSnapshot(ndr.awb)?.next_attempt, null); // never written before confirmation
+    const st = (await request(app).get(`/api/conversations/${cid}`)).body.conversation.state;
+    assert.ok(['AWAITING_CONFIRMATION', 'COLLECTING'].includes(st), st);
+    ok('P6-E concurrent messages serialised, no premature write');
+  }
+
+  // STOP while an action is pending: no write, opt-out recorded.
+  {
+    const ndr = await fresh('CUSTOMER_NOT_REACHABLE');
+    const cid = await start(ndr.awb);
+    await send(cid, 'tomorrow evening please');
+    await send(cid, 'STOP');
+    const ship = sim.shipmentSnapshot(ndr.awb)!;
+    assert.equal(ship.next_attempt, null);
+    assert.equal(ship.opted_out, true);
+    ok('P6-E STOP during pending action: no write, opt-out written');
+  }
+
+  // Human takeover during a pending action pauses automation; release resumes it.
+  {
+    const ndr = await fresh('CUSTOMER_NOT_REACHABLE');
+    const cid = await start(ndr.awb);
+    await send(cid, 'tomorrow evening please');
+    await request(app).post(`/api/conversations/${cid}/takeover`).send({ operator: 'op9' }).expect(200);
+    await send(cid, 'Yes, correct'); // owned: automation paused
+    assert.equal(sim.shipmentSnapshot(ndr.awb)?.next_attempt, null);
+    await request(app).post(`/api/conversations/${cid}/release`).send({ operator: 'op9' }).expect(200);
+    await send(cid, 'Yes, correct');
+    assert.ok(sim.shipmentSnapshot(ndr.awb)?.next_attempt);
+    ok('P6-E takeover pauses pending execution; release resumes');
+  }
+
+  // Out-of-window reschedule date is refused (alternatives offered), no write.
+  {
+    const ndr = await fresh('CUSTOMER_NOT_REACHABLE');
+    const cid = await start(ndr.awb);
+    await send(cid, 'deliver on 2027-01-05 please');
+    assert.equal(sim.shipmentSnapshot(ndr.awb)?.next_attempt, null);
+    ok('P6-E out-of-window date refused, no write');
+  }
+
+  // Incomplete address correction asks for the missing pincode, no write.
+  {
+    const ndr = await fresh('ADDRESS_ISSUE');
+    const cid = await start(ndr.awb);
+    await send(cid, 'Full address is B-17, Green Park Extension, near SBI ATM');
+    const ship = sim.shipmentSnapshot(ndr.awb)!;
+    assert.equal(ship.address?.pincode, ndr.address?.pincode); // unchanged
+    assert.equal(ship.address?.line1, ndr.address?.line1);
+    ok('P6-E incomplete address asks for details, no write');
+  }
+
+  // Model timeout falls back to a deterministic interpretation (unit-level).
+  {
+    const { ReasoningService } = await import('../src/llm/reasoning.js');
+    const failing = { name: 'timeout', stats: {}, interpret: async () => { throw new Error('timeout'); } };
+    const svc = new ReasoningService(failing as any, { alwaysCallLlm: true });
+    const out = await svc.interpret({ text: 'parso shaam ko bhej do', history: [], context: { language: 'hinglish' } });
+    assert.equal(out.intent, 'RESCHEDULE_REQUESTED');
+    assert.equal(out.reattempt?.slot, 'evening');
+    ok('P6-E model timeout falls back to deterministic interpretation');
+  }
+
+  // Ingestion: webhook creates a conversation and is deduplicated.
+  {
+    const payload = { ndr: { awb: 'DLVHOOK100001', reason_code: 'ADDRESS_ISSUE', brand: 'Plum', customer: { name: 'Hook User', preferred_language: 'en' } } };
+    const r1 = await request(app).post('/api/webhooks/tms').set('x-tms-key', 'simulator').send(payload).expect(200);
+    assert.ok(r1.body.conversation_id);
+    const r2 = await request(app).post('/api/webhooks/tms').set('x-tms-key', 'simulator').send(payload).expect(200);
+    assert.equal(r2.body.conversation_id, r1.body.conversation_id); // deduplicated
+    assert.equal((await request(app).post('/api/webhooks/tms').send({})).status, 400);
+    ok('webhook ingestion creates + deduplicates conversations');
+  }
+
+  // Ingestion: polling walks all pages of open NDRs.
+  {
+    const r = await request(app).post('/api/admin/poll').send({}).expect(200);
+    assert.ok(r.body.seen >= 12, `seen=${r.body.seen}`);
+    ok('polling ingestion consumes open NDRs from the TMS');
+  }
+
   // duplicate start resumes the same conversation (no duplicate conversations)
   {
     const ndr = await fresh('ADDRESS_ISSUE');
