@@ -11,7 +11,7 @@ import {
   istToday, normalizeLang, resolveLanguage, validateAttemptDate,
 } from '../lib/text.js';
 import { isStopMessage } from '../llm/deterministic.js';
-import { formatAddress as _fa, openingMessage, slotLabel, tpl } from '../lib/templates.js';
+import { formatAddress as _fa, openingMessage, slotLabel, tpl, withTone } from '../lib/templates.js';
 import { actionAllowed, brandConfig, pickAllowedLanguage } from '../config/brands.js';
 
 export class AppError extends Error {
@@ -275,14 +275,14 @@ export class ConversationService {
         conv.pending = { type: 'PAYMENT_MODE_PREPAID' };
         conv.state = 'AWAITING_CONFIRMATION';
         await this.timeline(conv, 'INTENT_IDENTIFIED', 'PREPAID_REQUESTED');
-        await say(T.confirmPrepaid);
+        await say(this.toned(conv, T.confirmPrepaid, 'confirm'));
         break;
       case 'REFUSAL_CONFIRMED':
       case 'NEVER_ORDERED':
         conv.pending = { type: 'RTO_CONFIRM', reason: interp.intent === 'NEVER_ORDERED' ? 'never_ordered' : 'customer_refused' };
         conv.state = 'AWAITING_CONFIRMATION';
         await this.timeline(conv, 'INTENT_IDENTIFIED', interp.intent);
-        await say(T.confirmRto);
+        await say(this.toned(conv, T.confirmRto, 'confirm'));
         break;
       default: // UNCLEAR
         if (conv.pending && conv.state === 'AWAITING_CONFIRMATION') {
@@ -302,14 +302,19 @@ export class ConversationService {
     return replies;
   }
 
+  /** Applies the brand tone to confirmation/success text only (never to safety messages). */
+  private toned(conv: Conversation, text: string, kind: 'confirm' | 'success'): string {
+    return withTone(text, brandConfig(conv.brand).tone, conv.language, kind);
+  }
+
   private async confirmSummary(conv: Conversation, pending: PendingAction): Promise<string> {
     const T = tpl(conv.language);
     if (pending.type === 'REATTEMPT' && pending.reattempt?.date && pending.reattempt.slot) {
-      return T.confirmReattempt(humanDate(pending.reattempt.date), slotLabel(conv.language, pending.reattempt.slot));
+      return this.toned(conv, T.confirmReattempt(humanDate(pending.reattempt.date), slotLabel(conv.language, pending.reattempt.slot)), 'confirm');
     }
-    if (pending.type === 'ADDRESS_UPDATE' && pending.address) return T.confirmAddress(_fa(pending.address));
-    if (pending.type === 'PAYMENT_MODE_PREPAID') return T.confirmPrepaid;
-    if (pending.type === 'RTO_CONFIRM') return T.confirmRto;
+    if (pending.type === 'ADDRESS_UPDATE' && pending.address) return this.toned(conv, T.confirmAddress(_fa(pending.address)), 'confirm');
+    if (pending.type === 'PAYMENT_MODE_PREPAID') return this.toned(conv, T.confirmPrepaid, 'confirm');
+    if (pending.type === 'RTO_CONFIRM') return this.toned(conv, T.confirmRto, 'confirm');
     return T.unclear;
   }
 
@@ -335,7 +340,7 @@ export class ConversationService {
     if (!merged.slot) { conv.state = 'COLLECTING'; return T.askSlot; }
     conv.state = 'AWAITING_CONFIRMATION';
     await this.timeline(conv, 'INTENT_IDENTIFIED', `REATTEMPT ${merged.date} ${merged.slot}`);
-    return T.confirmReattempt(humanDate(merged.date), slotLabel(conv.language, merged.slot));
+    return this.toned(conv, T.confirmReattempt(humanDate(merged.date), slotLabel(conv.language, merged.slot)), 'confirm');
   }
 
   private async handleAddress(conv: Conversation, interp: Interpretation, _reask = false): Promise<string> {
@@ -402,7 +407,7 @@ export class ConversationService {
     if (!merged.pincode) { conv.state = 'COLLECTING'; return T.askAddress; }
     conv.state = 'AWAITING_CONFIRMATION';
     await this.timeline(conv, 'INTENT_IDENTIFIED', `ADDRESS_UPDATE ${merged.pincode}`);
-    return T.confirmAddress(_fa(merged));
+    return this.toned(conv, T.confirmAddress(_fa(merged)), 'confirm');
   }
 
   /* ---------------- operation execution with reconciliation ---------------- */
@@ -642,11 +647,11 @@ export class ConversationService {
     switch (type) {
       case 'REATTEMPT': {
         const ra = pending!.reattempt!;
-        return T.successReattempt(humanDate(ra.date!), slotLabel(conv.language, ra.slot!));
+        return this.toned(conv, T.successReattempt(humanDate(ra.date!), slotLabel(conv.language, ra.slot!)), 'success');
       }
-      case 'ADDRESS_UPDATE': return T.successAddress;
-      case 'PAYMENT_MODE_PREPAID': return T.successPrepaid(result?.payment_link || null);
-      case 'RTO_CONFIRM': return T.successRto;
+      case 'ADDRESS_UPDATE': return this.toned(conv, T.successAddress, 'success');
+      case 'PAYMENT_MODE_PREPAID': return this.toned(conv, T.successPrepaid(result?.payment_link || null), 'success');
+      case 'RTO_CONFIRM': return this.toned(conv, T.successRto, 'success');
       default: return T.postResolveAck;
     }
   }
@@ -781,6 +786,14 @@ export class ConversationService {
       // null (not ₹0) when no provider pricing is configured, so the console never shows a fake zero.
       estimatedLlmCostInr: pricingConfigured ? Math.round(estCostInr * 100) / 100 : null,
       costPerRescuedShipmentInr: rescued && pricingConfigured ? Math.round((estCostInr / rescued) * 100) / 100 : null,
+      // Avoided RTO cost uses only the brief's stated ₹150–₹200 per RTO (a range, not an invented price).
+      avoidedRtoCostInr: { min: rescued * 150, max: rescued * 200 },
+      estimatedNetSavingsInr: pricingConfigured
+        ? {
+            min: Math.round((rescued * 150 - estCostInr) * 100) / 100,
+            max: Math.round((rescued * 200 - estCostInr) * 100) / 100,
+          }
+        : null,
       storeKind: this.store.kind,
       tmsKind: this.tms.kind,
     };

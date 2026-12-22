@@ -219,6 +219,39 @@ export function slotLabel(lang: Lang, slot: Slot): string {
   return SLOT_LABEL[lang][slot];
 }
 
+/* ---------------- brand tone layer ----------------
+ * Applied ONLY to confirmation and success messages. Safety messages (STOP,
+ * opt-out, abuse, no-promise, human handoff, ambiguity) never pass through it,
+ * so tone can never weaken a policy or authorise an action.
+ */
+export type Tone = 'polite' | 'friendly' | 'formal';
+
+const TONE_SUFFIX: Record<Tone, Record<Lang, { confirm: string; success: string }>> = {
+  polite: {
+    en: { confirm: '', success: '' },
+    hi: { confirm: '', success: '' },
+    hinglish: { confirm: '', success: '' },
+    ta: { confirm: '', success: '' },
+  },
+  friendly: {
+    en: { confirm: 'No rush - reply YES when ready and I will set it up right away.', success: 'Thanks so much for confirming!' },
+    hi: { confirm: 'जब तैयार हों "हाँ" लिखिए, मैं तुरंत कर दूँगा।', success: 'पुष्टि के लिए धन्यवाद!' },
+    hinglish: { confirm: 'Jab ready hon "Haan" likh dijiye, main turant kar dunga.', success: 'Confirm karne ke liye dhanyavaad!' },
+    ta: { confirm: 'தயாராக இருந்தால் "ஆம்" சொல்லுங்கள், உடனே செய்கிறேன்.', success: 'உறுதி செய்ததற்கு நன்றி!' },
+  },
+  formal: {
+    en: { confirm: 'Kindly confirm so that we may proceed.', success: 'We appreciate your cooperation.' },
+    hi: { confirm: 'कृपया पुष्टि करें ताकि हम आगे बढ़ सकें।', success: 'आपके सहयोग के लिए धन्यवाद।' },
+    hinglish: { confirm: 'Kripya confirm kijiye taaki hum aage badh sakein.', success: 'Aapke sahyog ke liye dhanyavaad.' },
+    ta: { confirm: 'தொடர தயவுசெய்து உறுதி செய்யுங்கள்.', success: 'உங்கள் ஒத்துழைப்புக்கு நன்றி.' },
+  },
+};
+
+export function withTone(text: string, tone: Tone, lang: Lang, kind: 'confirm' | 'success'): string {
+  const suffix = TONE_SUFFIX[tone]?.[lang]?.[kind] || '';
+  return suffix ? `${text} ${suffix}` : text;
+}
+
 export function formatAddress(a: { line1?: string; landmark?: string; city?: string; pincode?: string }): string {
   const parts = [a.line1, a.landmark ? `near ${a.landmark}` : undefined, a.city, a.pincode].filter(Boolean);
   return parts.join(', ');

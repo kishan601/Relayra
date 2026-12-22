@@ -1,10 +1,48 @@
+import { z } from 'zod';
 import type { Lang, OperationType } from '../types.js';
+
+export type Tone = 'polite' | 'friendly' | 'formal';
 
 export interface BrandConfig {
   brand: string;
-  tone: 'polite' | 'friendly' | 'formal';
+  tone: Tone;
   languages: string[]; // subset of en/hi/hinglish/ta the brand enables
   allowedActions: OperationType[];
+}
+
+const TONES = ['polite', 'friendly', 'formal'] as const;
+const LANGS = ['en', 'hi', 'hinglish', 'ta'] as const;
+const ACTIONS = ['REATTEMPT', 'ADDRESS_UPDATE', 'PAYMENT_MODE_PREPAID', 'RTO_CONFIRM', 'OPT_OUT'] as const;
+
+const OverrideSchema = z.object({
+  brand: z.string().min(1),
+  tone: z.enum(TONES).optional(),
+  languages: z.array(z.enum(LANGS)).optional(),
+  allowedActions: z.array(z.enum(ACTIONS)).optional(),
+});
+
+/**
+ * Validate untrusted brand overrides (e.g. from BRAND_CONFIG_JSON).
+ * Invalid entries are dropped (never partially applied); unknown enum values
+ * are rejected rather than silently accepted.
+ */
+export function sanitizeOverrides(raw: unknown): Map<string, Partial<BrandConfig>> {
+  const map = new Map<string, Partial<BrandConfig>>();
+  if (!Array.isArray(raw)) return map;
+  for (const entry of raw) {
+    const parsed = OverrideSchema.safeParse(entry);
+    if (!parsed.success) {
+      console.warn(`[relayra] ignoring invalid brand config entry: ${parsed.error.issues.map((i) => i.path.join('.')).join(', ')}`);
+      continue;
+    }
+    const v = parsed.data;
+    map.set(v.brand, {
+      ...(v.tone ? { tone: v.tone } : {}),
+      ...(v.languages?.length ? { languages: v.languages } : {}),
+      ...(v.allowedActions?.length ? { allowedActions: v.allowedActions } : {}),
+    });
+  }
+  return map;
 }
 
 const ALL: OperationType[] = ['REATTEMPT', 'ADDRESS_UPDATE', 'PAYMENT_MODE_PREPAID', 'RTO_CONFIRM', 'OPT_OUT'];
@@ -18,18 +56,21 @@ const PILOT_BRANDS = [
 
 function loadOverrides(): Map<string, Partial<BrandConfig>> {
   const raw = process.env.BRAND_CONFIG_JSON;
-  const map = new Map<string, Partial<BrandConfig>>();
-  if (!raw) return map;
+  if (!raw) return new Map();
   try {
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      for (const b of parsed) if (b?.brand) map.set(b.brand, b);
-    }
-  } catch { /* invalid override ignored */ }
-  return map;
+    return sanitizeOverrides(JSON.parse(raw));
+  } catch {
+    console.warn('[relayra] BRAND_CONFIG_JSON is not valid JSON; using defaults');
+    return new Map();
+  }
 }
 
-const overrides = loadOverrides();
+let overrides = loadOverrides();
+
+/** Test-only hook: inject brand overrides for the duration of a test (reset with null). */
+export function __setBrandOverridesForTesting(map: Map<string, Partial<BrandConfig>> | null): void {
+  overrides = map ?? loadOverrides();
+}
 
 export function brandConfig(brand: string): BrandConfig {
   const base: BrandConfig = {
