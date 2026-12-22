@@ -460,10 +460,37 @@ export class ConversationService {
   private async callWithReconcile(
     conv: Conversation, op: Operation, call: () => Promise<ShipmentInfo>,
   ): Promise<ShipmentInfo | null> {
+    const prevStatus = op.status;
+    // Atomic claim: only one worker (instance) may execute an operation.
+    // A stale IN_PROGRESS row (crashed process) can be reclaimed after 5 minutes.
+    const claimed = await this.store.claimOperation(op.id, ['PENDING', 'UNKNOWN', 'RECONCILIATION_REQUIRED', 'FAILED']);
+    if (!claimed) {
+      const latest = await this.store.getOperation(op.id);
+      if (latest?.status === 'SUCCEEDED') {
+        op.status = 'SUCCEEDED';
+        op.externalStatus = latest.externalStatus;
+      }
+      return null; // another worker owns this operation
+    }
     op.status = 'IN_PROGRESS';
     op.attempts += 1;
     op.updatedAt = Date.now();
-    await this.store.updateOperation(op);
+    // Recovered operation (crashed mid-flight or previously uncertain): reconcile before
+    // any new external call so a lost response is never turned into a second booking.
+    if (prevStatus === 'UNKNOWN' || prevStatus === 'RECONCILIATION_REQUIRED' || prevStatus === 'IN_PROGRESS') {
+      let ship: ShipmentInfo | null = null;
+      try { ship = await this.tms.getShipment(conv.tmsApiKey, conv.awb); } catch { /* still unknown */ }
+      if (ship && this.matchesExpected(op, ship)) {
+        op.status = 'SUCCEEDED';
+        op.externalStatus = ship.status;
+        op.lastError = null;
+        op.updatedAt = Date.now();
+        await this.store.updateOperation(op);
+        await this.timeline(conv, 'TMS_RECONCILED', `${op.type} confirmed via shipment read`);
+        await this.cacheShipment(conv.awb, conv.brand, conv.reasonCode, ship, conv.language);
+        return ship;
+      }
+    }
     try {
       const res = await call();
       op.status = 'SUCCEEDED';
@@ -554,18 +581,8 @@ export class ConversationService {
     }
     await this.timeline(conv, 'TMS_OPERATION_REQUESTED', `${pending.type} ${JSON.stringify(payload)}`);
 
-    // If a previous attempt ended UNKNOWN/RECONCILIATION_REQUIRED, reconcile first.
-    if (op.status === 'UNKNOWN' || op.status === 'RECONCILIATION_REQUIRED') {
-      try {
-        const ship = await this.tms.getShipment(conv.tmsApiKey, conv.awb);
-        if (this.matchesExpected(op, ship)) {
-          op.status = 'SUCCEEDED'; op.externalStatus = ship.status; op.updatedAt = Date.now();
-          await this.store.updateOperation(op);
-          await this.timeline(conv, 'TMS_RECONCILED', `${pending.type} confirmed via re-read`);
-          return this.finalizeSuccess(conv, pending, ship);
-        }
-      } catch { /* fall through to retry with same key */ }
-    }
+    // Recovery of UNKNOWN/RECONCILIATION_REQUIRED/IN_PROGRESS operations happens inside
+    // callWithReconcile after the atomic claim, so reconcile+retry cannot run twice concurrently.
 
     let result: ShipmentInfo | null = null;
     try {
@@ -597,7 +614,11 @@ export class ConversationService {
       }
       return T.workingOnIt;
     }
-    if (!result || op.status === 'RECONCILIATION_REQUIRED') {
+    if (!result) {
+      if (op.status === 'SUCCEEDED') {
+        // Executed by another worker (or recovered) between claim attempts.
+        return this.finalizeSuccess(conv, pending, { awb: conv.awb, status: op.externalStatus || 'UNKNOWN' });
+      }
       // Outcome genuinely unknown: tell customer we are verifying (never a false failure/success).
       conv.state = 'COLLECTING';
       return T.workingOnIt;

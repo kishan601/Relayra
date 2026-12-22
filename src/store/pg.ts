@@ -3,8 +3,35 @@ import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import * as schema from '../db/schema.js';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
-import type { Conversation, Message, Operation, TimelineEvent } from '../types.js';
+import type { Conversation, Message, Operation, OperationStatus, TimelineEvent } from '../types.js';
 import type { ConversationFilter, ShipmentCache, Store } from './store.js';
+
+/**
+ * TLS policy for the database connection:
+ * - URL `sslmode`/`sslrootcert` parameters are honoured by pg as-is (Neon URLs include sslmode=require).
+ * - If a CA is supplied, it is used for strict verification (the sslmode parameter is dropped so the CA applies).
+ * - A Neon host without any sslmode still gets TLS (Neon requires it) rather than a silent plaintext attempt.
+ */
+export function poolConfig(databaseUrl: string, sslCa = ''): pg.PoolConfig {
+  const base: pg.PoolConfig = { connectionString: databaseUrl, connectionTimeoutMillis: 5000, max: 10 };
+  let hostname = '';
+  let hasSslmode = false;
+  try {
+    const u = new URL(databaseUrl);
+    hostname = u.hostname;
+    hasSslmode = u.searchParams.has('sslmode') || u.searchParams.has('sslrootcert');
+  } catch { /* unparsable URL: let pg report it */ }
+  if (sslCa) {
+    const u = new URL(databaseUrl);
+    u.searchParams.delete('sslmode');
+    u.searchParams.delete('sslrootcert');
+    return { ...base, connectionString: u.toString(), ssl: { ca: sslCa, rejectUnauthorized: true } };
+  }
+  if (!hasSslmode && /(^|\.)neon\.tech$/i.test(hostname)) {
+    return { ...base, ssl: {} };
+  }
+  return base;
+}
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS conversations (
@@ -41,8 +68,8 @@ export class PgStore implements Store {
   private pool: pg.Pool;
   private db: NodePgDatabase<typeof schema>;
 
-  constructor(databaseUrl: string, private appSecret = '') {
-    this.pool = new pg.Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 3000, max: 10 });
+  constructor(databaseUrl: string, private appSecret = '', sslCa = '') {
+    this.pool = new pg.Pool(poolConfig(databaseUrl, sslCa));
     this.db = drizzle(this.pool, { schema });
   }
 
@@ -130,6 +157,16 @@ export class PgStore implements Store {
   async getOperation(id: string) {
     const rows = await this.db.select().from(schema.operations).where(eq(schema.operations.id, id));
     return rows[0] ? this.fromOp(rows[0]) : null;
+  }
+  async claimOperation(id: string, from: OperationStatus[], staleInProgressMs = 5 * 60_000) {
+    const now = Date.now();
+    const r = await this.pool.query(
+      `UPDATE operations SET status = 'IN_PROGRESS', attempts = attempts + 1, updated_at = $3
+       WHERE id = $1 AND (status = ANY($2::text[]) OR (status = 'IN_PROGRESS' AND updated_at <= $4))
+       RETURNING id`,
+      [id, from, now, now - staleInProgressMs],
+    );
+    return (r.rowCount ?? 0) > 0;
   }
   private fromOp(r: any): Operation {
     return {

@@ -12,6 +12,10 @@ export interface AppConfig {
   llmProvider: 'nvidia' | 'deterministic' | 'mock';
   llmTimeoutMs: number;
   databaseUrl: string;
+  /** Direct (non-pooled) connection used for migrations when the runtime URL is pooled. */
+  databaseUrlDirect: string;
+  /** Optional CA certificate (PEM) for verify-full TLS against the database. */
+  databaseSslCa: string;
   /** Explicit opt-in for the in-memory store (dev/demo/tests). Required when no DB is configured in production. */
   allowMemoryStore: boolean;
   /** Optional shared token protecting ops/admin APIs (evaluator endpoints stay open). */
@@ -51,6 +55,8 @@ export function loadConfig(): AppConfig {
       : 'nvidia'),
     llmTimeoutMs: num('LLM_TIMEOUT_MS', 20000),
     databaseUrl: process.env.DATABASE_URL || '',
+    databaseUrlDirect: process.env.DATABASE_URL_DIRECT || '',
+    databaseSslCa: process.env.DATABASE_SSL_CA || '',
     allowMemoryStore: process.env.ALLOW_MEMORY_STORE === 'true',
     opsApiToken: process.env.OPS_API_TOKEN || '',
     appSecret: process.env.APP_SECRET || '',

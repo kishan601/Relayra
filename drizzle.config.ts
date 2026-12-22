@@ -5,6 +5,7 @@ export default defineConfig({
   out: './drizzle',
   dialect: 'postgresql',
   dbCredentials: {
-    url: process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/relayra',
+    // Migrations should use the direct (non-pooled) Neon endpoint when provided.
+    url: process.env.DATABASE_URL_DIRECT || process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/relayra',
   },
 });

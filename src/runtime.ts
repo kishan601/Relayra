@@ -30,6 +30,8 @@ export function defaultConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     llmProvider: 'deterministic',
     llmTimeoutMs: 20000,
     databaseUrl: '',
+    databaseUrlDirect: '',
+    databaseSslCa: '',
     allowMemoryStore: true,
     opsApiToken: '',
     appSecret: '',
@@ -66,25 +68,37 @@ export function buildReasoning(config: AppConfig): ReasoningService {
 
 export async function buildRuntime(config: AppConfig): Promise<Runtime> {
   let store: Store;
+  // Fail before touching the network when a production DB deployment lacks key encryption.
+  if (process.env.NODE_ENV === 'production' && config.databaseUrl && !config.appSecret) {
+    throw new Error('APP_SECRET is required in production to encrypt TMS API keys at rest (AES-256-GCM). Set it and keep it stable across restarts.');
+  }
   if (config.databaseUrl) {
-    const pg = new PgStore(config.databaseUrl, config.appSecret);
+    const pg = new PgStore(config.databaseUrl, config.appSecret, config.databaseSslCa);
+    let connected = false;
     try {
       await Promise.race([
         pg.init(),
         new Promise((_, rej) => setTimeout(() => rej(new Error('db init timeout')), 4000)),
       ]);
-      store = pg;
-      console.log('[relayra] store=postgres');
+      connected = true;
     } catch (e) {
       await pg.close().catch(() => undefined);
       // Never silently lose the operation ledger / conversation state in deployment.
       if (!config.allowMemoryStore) {
         throw new Error(
-          `Postgres unavailable (${(e as Error).message}). Refusing to start with a volatile store. ` +
+          `Database unavailable (${(e as Error).message}). Refusing to start with a volatile store. ` +
           'Fix DATABASE_URL or set ALLOW_MEMORY_STORE=true for a demo/dev run.',
         );
       }
-      console.warn(`[relayra] Postgres unavailable (${(e as Error).message}); ALLOW_MEMORY_STORE=true → in-memory store (state is lost on restart)`);
+      console.warn(`[relayra] Database unavailable (${(e as Error).message}); ALLOW_MEMORY_STORE=true → in-memory store (state is lost on restart)`);
+    }
+    if (connected) {
+      if (!config.appSecret) {
+        console.warn('[relayra] APP_SECRET not set: TMS API keys are stored unencrypted (development only)');
+      }
+      store = pg;
+      console.log('[relayra] store=postgres');
+    } else {
       store = new MemoryStore();
     }
   } else {

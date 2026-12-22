@@ -1,4 +1,4 @@
-import type { Conversation, Message, Operation, TimelineEvent } from '../types.js';
+import type { Conversation, Message, Operation, OperationStatus, TimelineEvent } from '../types.js';
 
 export interface ShipmentCache {
   awb: string;
@@ -32,6 +32,12 @@ export interface Store {
   listMessages(conversationId: string): Promise<Message[]>;
   createOperation(op: Operation): Promise<Operation>;
   updateOperation(op: Operation): Promise<void>;
+  /**
+   * Atomically move an operation to IN_PROGRESS if its status is in `from`
+   * (or if an IN_PROGRESS row is stale, i.e. its worker crashed). Returns true
+   * only for the single caller that won the claim across all instances.
+   */
+  claimOperation(id: string, from: OperationStatus[], staleInProgressMs?: number): Promise<boolean>;
   getOperation(id: string): Promise<Operation | null>;
   findOperationByIdempotencyKey(key: string): Promise<Operation | null>;
   listOperations(conversationId?: string): Promise<Operation[]>;
@@ -102,6 +108,16 @@ export class MemoryStore implements Store {
   }
   async updateOperation(op: Operation) {
     this.operations.set(op.id, clone(op));
+  }
+  async claimOperation(id: string, from: OperationStatus[], staleInProgressMs = 5 * 60_000) {
+    const o = this.operations.get(id);
+    if (!o) return false;
+    const stale = o.status === 'IN_PROGRESS' && Date.now() - o.updatedAt >= staleInProgressMs;
+    if (!from.includes(o.status) && !stale) return false;
+    o.status = 'IN_PROGRESS';
+    o.attempts += 1;
+    o.updatedAt = Date.now();
+    return true; // synchronous check-and-set: atomic within the process
   }
   async getOperation(id: string) {
     const o = this.operations.get(id);
