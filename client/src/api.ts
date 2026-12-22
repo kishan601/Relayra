@@ -12,6 +12,24 @@ export interface OperationRow {
 }
 export interface TimelineRow { id: string; event: string; detail: string; at: number }
 
+export interface ProviderProfilePublic {
+  id: string; name: string; type: 'nvidia' | 'lmstudio' | 'custom'; baseUrl: string;
+  model: string; fallbackModel: string | null; enabled: boolean; hasApiKey: boolean;
+  capabilities: { structuredJson: boolean; tools: boolean; streaming: boolean };
+  createdAt: number; updatedAt: number;
+}
+export interface ProviderActive { profileId: string | null; model: string | null; updatedAt: number }
+export interface ProviderListResponse { profiles: ProviderProfilePublic[]; active: ProviderActive; activeProfile: ProviderProfilePublic | null }
+export interface ProviderDiagnostics {
+  profileId: string; reachable: boolean; authenticated: boolean | null; models: string[];
+  modelAvailable: boolean | null; inferenceOk: boolean; latencyMs: number;
+  errorClass: string | null; error: string | null;
+}
+export interface ProviderInput {
+  name: string; type: 'nvidia' | 'lmstudio' | 'custom'; baseUrl: string;
+  apiKey?: string; model: string; fallbackModel?: string; enabled?: boolean;
+}
+
 export function getOpsToken(): string {
   return localStorage.getItem('relayra-ops-token') || '';
 }
@@ -62,4 +80,20 @@ export const api = {
     }),
   poll: (tms_api_key?: string) =>
     req('/api/admin/poll', { method: 'POST', body: JSON.stringify({ tms_api_key }) }),
+
+  // AI provider management (requires OPS_API_TOKEN; the header carries it)
+  providers: {
+    list: () => req<ProviderListResponse>('/api/admin/ai-providers'),
+    create: (input: ProviderInput) =>
+      req<ProviderProfilePublic>('/api/admin/ai-providers', { method: 'POST', body: JSON.stringify(input) }),
+    update: (id: string, input: ProviderInput) =>
+      req<ProviderProfilePublic>(`/api/admin/ai-providers/${id}`, { method: 'PUT', body: JSON.stringify(input) }),
+    remove: (id: string) => req<{ ok: boolean }>(`/api/admin/ai-providers/${id}`, { method: 'DELETE' }),
+    test: (id: string) => req<ProviderDiagnostics>(`/api/admin/ai-providers/${id}/test`, { method: 'POST', body: '{}' }),
+    activate: (id: string, model?: string) =>
+      req<{ active: ProviderActive; note: string }>(`/api/admin/ai-providers/${id}/activate`, {
+        method: 'POST', body: JSON.stringify(model ? { model } : {}),
+      }),
+    reload: () => req<{ ok: boolean; note: string }>('/api/admin/ai-providers/reload', { method: 'POST', body: '{}' }),
+  },
 };

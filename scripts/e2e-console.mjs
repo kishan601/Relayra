@@ -8,8 +8,12 @@
 import { spawn } from 'node:child_process';
 import assert from 'node:assert';
 import { existsSync, mkdirSync } from 'node:fs';
+import http from 'node:http';
 import { chromium } from 'playwright';
 
+const OPS = { 'x-ops-token': 'e2e-ops-token' };
+
+let mock = null;
 const PORT = Number(process.env.E2E_PORT || 8797);
 const BASE = `http://localhost:${PORT}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -22,7 +26,7 @@ if (!existsSync('client/dist/index.html')) {
 }
 
 const server = spawn(process.execPath, ['dist/index.js'], {
-  env: { ...process.env, PORT: String(PORT), TMS_PROVIDER: 'simulator', LLM_PROVIDER: 'deterministic', DATABASE_URL: '', ENABLE_EVAL_API: 'true' },
+  env: { ...process.env, PORT: String(PORT), TMS_PROVIDER: 'simulator', LLM_PROVIDER: 'nvidia', DATABASE_URL: '', ENABLE_EVAL_API: 'true', OPS_API_TOKEN: 'e2e-ops-token' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let serverLog = '';
@@ -50,13 +54,15 @@ try {
 
   // --- ops console loads with an empty state ---
   await page.goto(`${BASE}/`);
+  // ops APIs are token-protected in this run; the header input persists it locally
+  await page.getByPlaceholder('(if configured)').fill('e2e-ops-token');
   await page.getByRole('heading', { name: /NDR Operations Console/ }).waitFor();
   await page.getByText(/No cases yet/).waitFor();
   ok('ops console renders (empty state)');
 
   // --- seed an NDR through the API, refresh, row appears ---
   const seed = await (await fetch(`${BASE}/api/admin/sandbox-ndr`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...OPS },
     body: JSON.stringify({ reason_code: 'CUSTOMER_NOT_REACHABLE', language: 'en', customer_name: 'E2E User' }),
   })).json();
   const awb = seed.ndr.awb;
@@ -114,10 +120,102 @@ try {
   await chatInput.fill('Haan sahi hai');
   await chatInput.press('Enter');
   await page.getByText(/Ho gaya/).first().waitFor();
-  const detail = await (await fetch(`${BASE}/api/conversations/${cid}`)).json();
+  const detail = await (await fetch(`${BASE}/api/conversations/${cid}`, { headers: OPS })).json();
   assert.equal(detail.conversation.state, 'RESOLVED');
   assert.ok(detail.operations.some((o) => o.status === 'SUCCEEDED'));
   ok('customer chat: Hinglish reattempt confirmed and written (state RESOLVED)');
+
+  // --- Settings â†’ AI Providers (P14-B) ---
+  const mockCalls = [];
+  mock = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      if ((req.url || '').startsWith('/expired')) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid api key' }));
+        return;
+      }
+      if ((req.url || '').endsWith('/models')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'mock-model' }, { id: 'mock-model-small' }] }));
+        return;
+      }
+      if ((req.url || '').endsWith('/chat/completions')) {
+        mockCalls.push(JSON.parse(body || '{}'));
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ model: 'mock-model', choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 3, completion_tokens: 1 } }));
+        return;
+      }
+      res.writeHead(404); res.end('{}');
+    });
+  });
+  await new Promise((r) => mock.listen(0, '127.0.0.1', r));
+  const mockBase = `http://127.0.0.1:${mock.address().port}/v1`;
+
+  await page.goto(`${BASE}/`);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('heading', { name: 'Settings', exact: true }).waitFor();
+
+  await page.getByRole('button', { name: 'Add provider' }).click();
+  await page.getByLabel('Profile name').fill('E2E Local');
+  await page.getByLabel('Base URL').fill(mockBase);
+  await page.getByPlaceholder('e.g. qwen/qwen3-vl-4b').fill('mock-model');
+  await page.getByRole('button', { name: 'Create profile' }).click();
+  const localCard = page.locator('div.rounded-xl.bg-white', { hasText: 'E2E Local' }).first();
+  await localCard.getByText('E2E Local').waitFor();
+
+  await localCard.getByRole('button', { name: 'Test connection' }).click();
+  await localCard.getByText(/reachable: true/).waitFor();
+  await localCard.getByText(/Discovered models/).waitFor();
+  await localCard.getByRole('button', { name: 'Activate' }).click();
+  await localCard.getByText('ACTIVE').waitFor();
+  ok('settings: create, test and activate a provider profile');
+
+  // failed connection test cannot activate
+  await page.getByRole('button', { name: 'Add provider' }).click();
+  await page.getByLabel('Profile name').fill('E2E Dead');
+  await page.getByLabel('Base URL').fill('http://127.0.0.1:9/v1');
+  await page.getByPlaceholder('e.g. qwen/qwen3-vl-4b').fill('dead-model');
+  await page.getByRole('button', { name: 'Create profile' }).click();
+  const deadCard = page.locator('div.rounded-xl.bg-white', { hasText: 'E2E Dead' }).first();
+  await deadCard.getByRole('button', { name: 'Activate' }).click();
+  await deadCard.getByText(/Connection test failed|ECONNREFUSED|fetch failed/i).waitFor();
+  await localCard.getByText('ACTIVE').waitFor(); // active profile unchanged
+  ok('settings: failed connection test cannot activate a profile');
+
+  // expired credentials surface as a diagnostic error (and cannot activate)
+  await page.getByRole('button', { name: 'Add provider' }).click();
+  await page.getByLabel('Profile name').fill('E2E Expired');
+  await page.getByLabel('Base URL').fill(`http://127.0.0.1:${mock.address().port}/expired/v1`);
+  await page.getByPlaceholder('e.g. qwen/qwen3-vl-4b').fill('expired-model');
+  await page.getByRole('button', { name: 'Create profile' }).click();
+  const expiredCard = page.locator('div.rounded-xl.bg-white', { hasText: 'E2E Expired' }).first();
+  await expiredCard.getByRole('button', { name: 'Test connection' }).click();
+  await expiredCard.getByText(/HTTP 401/).waitFor();
+  await expiredCard.getByRole('button', { name: 'Activate' }).click();
+  await expiredCard.getByText(/Connection test failed/).waitFor();
+  ok('settings: expired credentials shown as diagnostic error');
+
+  // deleting the active profile is refused
+  page.once('dialog', (d) => d.accept());
+  await localCard.getByRole('button', { name: 'Delete' }).click();
+  await localCard.getByText(/Cannot delete the active profile/).waitFor();
+  ok('settings: active profile cannot be deleted (409 shown)');
+
+  // credentials are never rendered
+  await page.getByRole('button', { name: 'Add provider' }).click();
+  await page.getByLabel('Profile name').fill('E2E Secret');
+  await page.getByLabel('Provider type').selectOption('custom');
+  await page.getByLabel('Base URL').fill('https://example.com/v1');
+  await page.getByLabel('API key').fill('sk-e2e-ultra-secret');
+  await page.getByPlaceholder('e.g. qwen/qwen3-vl-4b').fill('x');
+  await page.getByRole('button', { name: 'Create profile' }).click();
+  await page.getByText('E2E Secret').first().waitFor();
+  assert.equal((await page.content()).includes('sk-e2e-ultra-secret'), false);
+  ok('settings: credential never rendered in the UI');
+  await page.screenshot({ path: 'docs/e2e/settings-providers.png', fullPage: true });
+  mock.close();
 
   // --- screenshots (desktop + mobile) ---
   mkdirSync('docs/e2e', { recursive: true });
@@ -135,11 +233,12 @@ try {
   ok('no uncaught browser errors');
 } catch (e) {
   failed = 1;
-  console.error('E2E FAILED:', e.message);
+  console.error('E2E FAILED:', e);
   console.error('server log tail:', serverLog.split('\n').slice(-6).join('\n'));
 } finally {
   await browser.close().catch(() => {});
   server.kill();
+  if (mock) mock.close();
 }
 console.log(`\nBrowser E2E: ${passed.length} passed, ${failed} failed.`);
 process.exitCode = failed ? 1 : 0;

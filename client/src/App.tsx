@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, getOpsToken, setOpsToken, type ChatMessage, type ConversationSummary, type OperationRow, type TimelineRow } from './api.js';
+import ProvidersSettings from './settings/ProvidersSettings.js';
 
 const REASONS = ['', 'CUSTOMER_NOT_REACHABLE', 'ADDRESS_ISSUE', 'FUTURE_DELIVERY_REQUESTED', 'CUSTOMER_REFUSED', 'COD_NOT_READY'];
 const STATES = ['', 'OPEN', 'COLLECTING', 'AWAITING_CONFIRMATION', 'RESOLVED', 'RTO_CONFIRMED', 'OPTED_OUT', 'CLOSED_POLITE', 'HUMAN_HANDOFF', 'UNRESPONSIVE'];
@@ -36,7 +37,7 @@ function fmtDuration(sec: number | null) {
 
 export default function App() {
   const chatParam = new URLSearchParams(window.location.search).get('chat');
-  const [view, setView] = useState<'ops' | 'customer'>(chatParam ? 'customer' : 'ops');
+  const [view, setView] = useState<'ops' | 'customer' | 'settings'>(chatParam ? 'customer' : 'ops');
   const [operator, setOperator] = useState(() => localStorage.getItem('relayra-operator') || 'ops-rhea');
   const [opsToken, setOpsTokenState] = useState(() => getOpsToken());
   const [health, setHealth] = useState<any>(null);
@@ -58,6 +59,7 @@ export default function App() {
           <nav className="ml-4 flex gap-1">
             <button onClick={() => setView('ops')} className={`rounded-md px-3 py-1.5 text-sm font-medium ${view === 'ops' ? 'bg-white text-emerald-900' : 'text-emerald-100 hover:bg-emerald-800'}`}>Ops Console</button>
             <button onClick={() => setView('customer')} className={`rounded-md px-3 py-1.5 text-sm font-medium ${view === 'customer' ? 'bg-white text-emerald-900' : 'text-emerald-100 hover:bg-emerald-800'}`}>Customer Chat</button>
+            <button onClick={() => setView('settings')} className={`rounded-md px-3 py-1.5 text-sm font-medium ${view === 'settings' ? 'bg-white text-emerald-900' : 'text-emerald-100 hover:bg-emerald-800'}`}>Settings</button>
           </nav>
           <div className="ml-auto flex items-center gap-3 text-xs">
             {health && (
@@ -80,9 +82,9 @@ export default function App() {
         </div>
       </header>
 
-      {view === 'ops'
-        ? <OpsConsole operator={operator} goCustomer={(id) => { setView('customer'); history.replaceState({}, '', `?chat=${id}`); }} />
-        : <CustomerChat initialId={chatParam || undefined} operator={operator} />}
+      {view === 'ops' && <OpsConsole operator={operator} goCustomer={(id) => { setView('customer'); history.replaceState({}, '', `?chat=${id}`); }} />}
+      {view === 'customer' && <CustomerChat initialId={chatParam || undefined} operator={operator} />}
+      {view === 'settings' && <ProvidersSettings />}
     </div>
   );
 }
