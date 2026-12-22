@@ -801,6 +801,7 @@ export class ConversationService {
         calls: stats.calls, errors: stats.errors, primaryUnavailable: stats.primaryUnavailable,
         fallbackModelUsed: stats.fallbackModelUsed, lastLatencyMs: stats.lastLatencyMs,
         inputTokens: inTokens, outputTokens: outTokens,
+        lastModel: stats.lastModel, modelsUsed: stats.modelsUsed,
       } : null,
       llmMessagesProcessed: this.llmCalls,
       // null (not ₹0) when no provider pricing is configured, so the console never shows a fake zero.

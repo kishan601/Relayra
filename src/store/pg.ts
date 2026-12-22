@@ -34,6 +34,14 @@ export function poolConfig(databaseUrl: string, sslCa = '', connectTimeoutMs = 1
   return base;
 }
 
+function mapProviderRow(r: any): import('../types.js').StoredProviderProfile {
+  return {
+    id: r.id, name: r.name, type: r.type, baseUrl: r.base_url, apiKeyEnc: r.api_key_enc ?? null,
+    model: r.model, fallbackModel: r.fallback_model ?? null, enabled: !!r.enabled,
+    createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
+  };
+}
+
 const DDL = `
 CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY, awb TEXT NOT NULL, tms_key_hash TEXT NOT NULL, tms_api_key TEXT NOT NULL,
@@ -66,6 +74,13 @@ CREATE TABLE IF NOT EXISTS shipment_cache (
 CREATE TABLE IF NOT EXISTS ingested_ndr_events (
   ndr_id TEXT PRIMARY KEY, awb TEXT NOT NULL, ingested_at BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS ingested_awb_idx ON ingested_ndr_events(awb);
+CREATE TABLE IF NOT EXISTS ai_provider_profiles (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, base_url TEXT NOT NULL,
+  api_key_enc TEXT, model TEXT NOT NULL, fallback_model TEXT,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS ai_provider_name_idx ON ai_provider_profiles(name);
+CREATE TABLE IF NOT EXISTS ai_runtime_settings (
+  id TEXT PRIMARY KEY, active_profile_id TEXT, active_model TEXT, updated_at BIGINT NOT NULL);
 `;
 
 /** PostgreSQL store (Drizzle). Falls back gracefully: caller catches init errors and uses MemoryStore. */
@@ -256,6 +271,38 @@ export class PgStore implements Store {
   async listShipmentCaches() {
     const rows = await this.db.select().from(schema.shipmentCache).orderBy(schema.shipmentCache.updatedAt);
     return rows.map((r) => ({ awb: r.awb, brand: r.brand, reasonCode: r.reasonCode, status: r.status, paymentMode: r.paymentMode, language: r.language, updatedAt: Number(r.updatedAt) }));
+  }
+  async listProviderProfiles() {
+    const r = await this.pool.query('SELECT * FROM ai_provider_profiles ORDER BY created_at');
+    return r.rows.map(mapProviderRow);
+  }
+  async getProviderProfile(id: string) {
+    const r = await this.pool.query('SELECT * FROM ai_provider_profiles WHERE id = $1', [id]);
+    return r.rows[0] ? mapProviderRow(r.rows[0]) : null;
+  }
+  async upsertProviderProfile(p: import('../types.js').StoredProviderProfile) {
+    await this.pool.query(
+      `INSERT INTO ai_provider_profiles (id, name, type, base_url, api_key_enc, model, fallback_model, enabled, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       ON CONFLICT (id) DO UPDATE SET name=$2, type=$3, base_url=$4, api_key_enc=$5, model=$6,
+         fallback_model=$7, enabled=$8, updated_at=$10`,
+      [p.id, p.name, p.type, p.baseUrl, p.apiKeyEnc, p.model, p.fallbackModel, p.enabled, p.createdAt, p.updatedAt],
+    );
+  }
+  async deleteProviderProfile(id: string) {
+    await this.pool.query('DELETE FROM ai_provider_profiles WHERE id = $1', [id]);
+  }
+  async getActiveProvider() {
+    const r = await this.pool.query("SELECT active_profile_id, active_model, updated_at FROM ai_runtime_settings WHERE id = 'active'");
+    const row = r.rows[0];
+    return { profileId: row?.active_profile_id ?? null, model: row?.active_model ?? null, updatedAt: Number(row?.updated_at ?? 0) };
+  }
+  async setActiveProvider(profileId: string | null, model: string | null) {
+    await this.pool.query(
+      `INSERT INTO ai_runtime_settings (id, active_profile_id, active_model, updated_at) VALUES ('active',$1,$2,$3)
+       ON CONFLICT (id) DO UPDATE SET active_profile_id=$1, active_model=$2, updated_at=$3`,
+      [profileId, model, Date.now()],
+    );
   }
   async close() { await this.pool.end().catch(() => undefined); }
 }

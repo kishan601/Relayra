@@ -63,6 +63,28 @@ export const timelineEvents = pgTable('timeline_events', {
   at: bigint('at', { mode: 'number' }).notNull(),
 }, (t) => [index('tl_conv_idx').on(t.conversationId)]);
 
+/** AI provider profiles (credential field is AES-256-GCM ciphertext). */
+export const aiProviderProfiles = pgTable('ai_provider_profiles', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  type: text('type').notNull(),
+  baseUrl: text('base_url').notNull(),
+  apiKeyEnc: text('api_key_enc'),
+  model: text('model').notNull(),
+  fallbackModel: text('fallback_model'),
+  enabled: boolean('enabled').notNull().default(true),
+  createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+});
+
+/** Active provider/model selection (single row, id = 'active'). */
+export const aiRuntimeSettings = pgTable('ai_runtime_settings', {
+  id: text('id').primaryKey(),
+  activeProfileId: text('active_profile_id'),
+  activeModel: text('active_model'),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+});
+
 /** Durable ingestion dedupe: one row per logical NDR event (webhook or poll). */
 export const ingestedNdrEvents = pgTable('ingested_ndr_events', {
   ndrId: text('ndr_id').primaryKey(),

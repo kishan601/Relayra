@@ -24,6 +24,10 @@ export interface AppConfig {
   opsApiToken: string;
   /** Comma-separated allowed origins for CORS. Empty = allow all (pilot default). */
   corsOrigin: string;
+  /** Hosts that custom AI provider endpoints may target (beyond https public hosts). */
+  aiAllowedHosts: string[];
+  /** How long an instance caches the active AI provider before re-reading the DB. */
+  aiProviderCacheTtlMs: number;
   /** Secret for encrypting TMS keys at rest (AES-256-GCM). */
   appSecret: string;
   /** Cooldown before retrying the primary model after a 404 (circuit breaker recovery). */
@@ -65,6 +69,8 @@ export function loadConfig(): AppConfig {
     allowMemoryStore: process.env.ALLOW_MEMORY_STORE === 'true',
     opsApiToken: process.env.OPS_API_TOKEN || '',
     corsOrigin: process.env.CORS_ORIGIN || '',
+    aiAllowedHosts: (process.env.AI_ALLOWED_HOSTS || '').split(',').map((s) => s.trim()).filter(Boolean),
+    aiProviderCacheTtlMs: num('AI_PROVIDER_CACHE_TTL_MS', 5000),
     appSecret: process.env.APP_SECRET || '',
     llmPrimaryCooldownMs: num('LLM_PRIMARY_COOLDOWN_MS', 10 * 60_000),
     enableEvalApi: process.env.ENABLE_EVAL_API !== 'false',

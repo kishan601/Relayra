@@ -9,6 +9,9 @@ import type { TmsProvider } from './tms/client.js';
 import { TmsError } from './tms/client.js';
 import { AppError, ConversationService } from './services/conversations.js';
 import { listBrandConfigs } from './config/brands.js';
+import type { ProviderService } from './llm/provider-store.js';
+import { ProviderError } from './llm/provider-store.js';
+import type { ProviderRouter } from './llm/router.js';
 import type { Conversation } from './types.js';
 
 function publicConversation(c: Conversation, cache?: { status: string; paymentMode: string } | null) {
@@ -24,8 +27,9 @@ function publicConversation(c: Conversation, cache?: { status: string; paymentMo
 
 export function createApp(deps: {
   config: AppConfig; store: Store; tms: TmsProvider; service: ConversationService;
+  providers?: ProviderService; router?: ProviderRouter;
 }) {
-  const { config, store, tms, service } = deps;
+  const { config, store, tms, service, providers, router } = deps;
   const app = express();
   // CORS: allow-list when CORS_ORIGIN is set (production), otherwise open (pilot default).
   app.use(cors(config.corsOrigin ? { origin: config.corsOrigin.split(',').map((s) => s.trim()) } : undefined));
@@ -55,15 +59,22 @@ export function createApp(deps: {
       return res.status(502).json({ error: 'TMS unavailable', detail: err.message });
     }
     if (err instanceof z.ZodError) return res.status(400).json({ error: 'Validation failed', details: err.issues });
+    // Errors that carry an HTTP status (e.g. ProviderError) map directly.
+    if (typeof anyErr?.status === 'number' && anyErr.status >= 400 && anyErr.status < 600) {
+      return res.status(anyErr.status).json({ error: err instanceof Error ? err.message : 'Error' });
+    }
     console.error('[relayra] unhandled', err);
     return res.status(500).json({ error: 'Internal error' });
   };
   const wrap = (fn: (req: Request, res: Response) => Promise<unknown>) =>
     (req: Request, res: Response, next: NextFunction) => { fn(req, res).catch(next); };
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, storeKind: store.kind, tmsKind: tms.kind, llmProvider: config.llmProvider, ts: Date.now() });
-  });
+  app.get('/api/health', wrap(async (_req, res) => {
+    res.json({
+      ok: true, storeKind: store.kind, tmsKind: tms.kind, llmProvider: config.llmProvider,
+      aiProvider: router ? await router.describe() : null, ts: Date.now(),
+    });
+  }));
 
   // Optional shared-token protection for ops/admin APIs. The competition
   // evaluator endpoints (/api/eval) are intentionally exempt.
@@ -182,6 +193,60 @@ export function createApp(deps: {
   app.get('/api/brands', (_req, res) => {
     res.json({ brands: listBrandConfigs() });
   });
+
+  /* ---------- AI provider management (P14-A) ----------
+   * Fail closed: these endpoints are unavailable unless OPS_API_TOKEN is set,
+   * and always require it. The evaluator endpoints are unaffected.
+   */
+  const requireOpsStrict = (req: Request, res: Response, next: NextFunction) => {
+    if (!config.opsApiToken) {
+      return res.status(503).json({ error: 'OPS_API_TOKEN is not configured; AI provider management is disabled' });
+    }
+    if ((req.header('x-ops-token') || '') !== config.opsApiToken) {
+      return res.status(401).json({ error: 'Ops token required' });
+    }
+    next();
+  };
+  app.use('/api/admin/ai-providers', requireOpsStrict);
+  const ensureProviderMgmt = () => {
+    if (!providers || !router) throw new ProviderError(503, 'AI provider management is unavailable when LLM_PROVIDER is deterministic');
+    return { providers, router };
+  };
+
+  app.get('/api/admin/ai-providers', wrap(async (_req, res) => {
+    const { providers: svc } = ensureProviderMgmt();
+    res.json(await svc.list());
+  }));
+  app.post('/api/admin/ai-providers', wrap(async (req, res) => {
+    const { providers: svc } = ensureProviderMgmt();
+    res.status(201).json(await svc.create(req.body));
+  }));
+  app.post('/api/admin/ai-providers/reload', wrap(async (_req, res) => {
+    const { router: r } = ensureProviderMgmt();
+    r.invalidate();
+    res.json({ ok: true, note: 'local cache cleared; all instances refresh within AI_PROVIDER_CACHE_TTL_MS' });
+  }));
+  app.put('/api/admin/ai-providers/:id', wrap(async (req, res) => {
+    const { providers: svc } = ensureProviderMgmt();
+    res.json(await svc.update(req.params.id, req.body));
+  }));
+  app.delete('/api/admin/ai-providers/:id', wrap(async (req, res) => {
+    const { providers: svc } = ensureProviderMgmt();
+    await svc.remove(req.params.id);
+    res.json({ ok: true });
+  }));
+  app.post('/api/admin/ai-providers/:id/test', wrap(async (req, res) => {
+    const { providers: svc } = ensureProviderMgmt();
+    res.json(await svc.test(req.params.id));
+  }));
+  const activateSchema = z.object({ model: z.string().min(1).optional() }).optional();
+  app.post('/api/admin/ai-providers/:id/activate', wrap(async (req, res) => {
+    const { providers: svc, router: r } = ensureProviderMgmt();
+    const body = activateSchema.parse(req.body || {});
+    const out = await svc.activate(req.params.id, body?.model);
+    r.invalidate();
+    res.json({ ...out, note: 'all instances adopt the new provider within AI_PROVIDER_CACHE_TTL_MS' });
+  }));
 
   /* ---------- Ingestion: webhook + polling + sandbox seed ---------- */
   app.post('/api/webhooks/tms', wrap(async (req, res) => {

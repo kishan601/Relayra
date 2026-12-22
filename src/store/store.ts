@@ -1,4 +1,6 @@
-import type { Conversation, Message, Operation, OperationStatus, TimelineEvent } from '../types.js';
+import type {
+  ActiveProviderSetting, Conversation, Message, Operation, OperationStatus, StoredProviderProfile, TimelineEvent,
+} from '../types.js';
 
 export interface ShipmentCache {
   awb: string;
@@ -54,6 +56,13 @@ export interface Store {
   upsertShipmentCache(c: ShipmentCache): Promise<void>;
   getShipmentCache(awb: string): Promise<ShipmentCache | null>;
   listShipmentCaches(): Promise<ShipmentCache[]>;
+  // AI provider profiles (the single persistent source of truth for P14-A/B configuration)
+  listProviderProfiles(): Promise<StoredProviderProfile[]>;
+  getProviderProfile(id: string): Promise<StoredProviderProfile | null>;
+  upsertProviderProfile(p: StoredProviderProfile): Promise<void>;
+  deleteProviderProfile(id: string): Promise<void>;
+  getActiveProvider(): Promise<ActiveProviderSetting>;
+  setActiveProvider(profileId: string | null, model: string | null): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -73,6 +82,8 @@ export class MemoryStore implements Store {
   private operations = new Map<string, Operation>();
   private timeline = new Map<string, TimelineEvent[]>();
   private caches = new Map<string, ShipmentCache>();
+  private providerProfiles = new Map<string, StoredProviderProfile>();
+  private activeProvider: ActiveProviderSetting = { profileId: null, model: null, updatedAt: 0 };
 
   async createConversation(c: Conversation) {
     this.conversations.set(c.id, clone(c));
@@ -171,6 +182,25 @@ export class MemoryStore implements Store {
   }
   async listShipmentCaches() {
     return [...this.caches.values()].map(clone).sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+  async listProviderProfiles() {
+    return [...this.providerProfiles.values()].map(clone).sort((a, b) => a.createdAt - b.createdAt);
+  }
+  async getProviderProfile(id: string) {
+    const p = this.providerProfiles.get(id);
+    return p ? clone(p) : null;
+  }
+  async upsertProviderProfile(p: StoredProviderProfile) {
+    this.providerProfiles.set(p.id, clone(p));
+  }
+  async deleteProviderProfile(id: string) {
+    this.providerProfiles.delete(id);
+  }
+  async getActiveProvider() {
+    return clone(this.activeProvider);
+  }
+  async setActiveProvider(profileId: string | null, model: string | null) {
+    this.activeProvider = { profileId, model, updatedAt: Date.now() };
   }
   async close() { /* nothing */ }
 }

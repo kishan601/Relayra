@@ -1,8 +1,10 @@
 import type { AppConfig } from './config.js';
 import { CompetitionTmsProvider, type TmsProvider } from './tms/client.js';
 import { SimulatorTmsProvider } from './tms/simulator.js';
-import { MockLlmProvider, NvidiaLlmProvider } from './llm/nvidia.js';
+import { MockLlmProvider, NvidiaLlmProvider, type LlmProvider } from './llm/nvidia.js';
 import { ReasoningService } from './llm/reasoning.js';
+import { ProviderRouter, RoutingLlmProvider } from './llm/router.js';
+import { ProviderService } from './llm/provider-store.js';
 import { MemoryStore, type Store } from './store/store.js';
 import { PgStore } from './store/pg.js';
 import { ConversationService } from './services/conversations.js';
@@ -15,6 +17,8 @@ export interface Runtime {
   store: Store;
   tms: TmsProvider;
   service: ConversationService;
+  providers?: ProviderService;
+  router?: ProviderRouter;
 }
 
 export function defaultConfig(overrides: Partial<AppConfig> = {}): AppConfig {
@@ -36,6 +40,8 @@ export function defaultConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     allowMemoryStore: true,
     opsApiToken: '',
     corsOrigin: '',
+    aiAllowedHosts: [],
+    aiProviderCacheTtlMs: 5000,
     appSecret: '',
     llmPrimaryCooldownMs: 10 * 60_000,
     enableEvalApi: true,
@@ -54,10 +60,11 @@ export function buildTms(config: AppConfig): TmsProvider {
     : new CompetitionTmsProvider(config.tmsBaseUrl);
 }
 
-export function buildReasoning(config: AppConfig): ReasoningService {
-  if (config.llmProvider === 'deterministic') return new ReasoningService(null);
-  if (config.llmProvider === 'mock') return new ReasoningService(new MockLlmProvider());
-  const provider = new NvidiaLlmProvider({
+/** Environment-configured default provider (used when no AI profile is active). */
+export function buildEnvProvider(config: AppConfig): LlmProvider | null {
+  if (config.llmProvider === 'deterministic') return null;
+  if (config.llmProvider === 'mock') return new MockLlmProvider();
+  return new NvidiaLlmProvider({
     apiKey: config.nvidiaApiKey,
     baseUrl: config.nvidiaBaseUrl,
     model: config.nvidiaModel,
@@ -65,7 +72,6 @@ export function buildReasoning(config: AppConfig): ReasoningService {
     timeoutMs: config.llmTimeoutMs,
     cooldownMs: config.llmPrimaryCooldownMs,
   });
-  return new ReasoningService(provider);
 }
 
 export async function buildRuntime(config: AppConfig): Promise<Runtime> {
@@ -113,11 +119,34 @@ export async function buildRuntime(config: AppConfig): Promise<Runtime> {
     store = new MemoryStore();
   }
   const tms = buildTms(config);
-  const reasoning = buildReasoning(config);
+  const envProvider = buildEnvProvider(config);
+  let router: ProviderRouter | undefined;
+  let providers: ProviderService | undefined;
+  let reasoning: ReasoningService;
+  if (envProvider) {
+    router = new ProviderRouter({
+      store,
+      appSecret: config.appSecret,
+      ttlMs: config.aiProviderCacheTtlMs,
+      envDefault: envProvider,
+      timeoutMs: config.llmTimeoutMs,
+      cooldownMs: config.llmPrimaryCooldownMs,
+      allowedHosts: config.aiAllowedHosts,
+    });
+    providers = new ProviderService(store, {
+      appSecret: config.appSecret,
+      allowedHosts: config.aiAllowedHosts,
+      timeoutMs: config.llmTimeoutMs,
+      cooldownMs: config.llmPrimaryCooldownMs,
+    });
+    reasoning = new ReasoningService(new RoutingLlmProvider(router));
+  } else {
+    reasoning = new ReasoningService(null);
+  }
   const service = new ConversationService(store, tms, reasoning, {
     inrPer1kInputTokens: config.inrPer1kInputTokens,
     inrPer1kOutputTokens: config.inrPer1kOutputTokens,
   });
-  const app = createApp({ config, store, tms, service });
-  return { app, config, store, tms, service };
+  const app = createApp({ config, store, tms, service, providers, router });
+  return { app, config, store, tms, service, providers, router };
 }

@@ -148,6 +148,26 @@ export interface Operation {
   updatedAt: number;
 }
 
+/** Persisted AI provider profile (credential field holds AES-256-GCM ciphertext). */
+export interface StoredProviderProfile {
+  id: string;
+  name: string;
+  type: string; // nvidia | lmstudio | custom
+  baseUrl: string;
+  apiKeyEnc: string | null;
+  model: string;
+  fallbackModel: string | null;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ActiveProviderSetting {
+  profileId: string | null;
+  model: string | null;
+  updatedAt: number;
+}
+
 export interface TimelineEvent {
   id: string;
   conversationId: string;
