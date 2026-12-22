@@ -18,6 +18,13 @@ export class AppError extends Error {
   constructor(public status: number, message: string) { super(message); this.name = 'AppError'; }
 }
 
+export interface IngestResult {
+  conversation: Conversation;
+  created: boolean;
+  /** The same logical NDR event was already handled. */
+  duplicate: boolean;
+}
+
 export function hashKey(key: string): string {
   return createHash('sha256').update(key || '').digest('hex').slice(0, 32);
 }
@@ -29,7 +36,7 @@ function payloadHash(obj: unknown): string {
 const CLOSED_STATES = ['RESOLVED', 'RTO_CONFIRMED', 'OPTED_OUT', 'CLOSED_POLITE'];
 
 export class ConversationService {
-  private locks = new Map<string, Promise<unknown>>();
+
   private llmCalls = 0;
 
   constructor(
@@ -39,11 +46,9 @@ export class ConversationService {
     private cfg: { inrPer1kInputTokens: number; inrPer1kOutputTokens: number },
   ) {}
 
+  /** Serialises one conversation across instances (DB advisory lock) or in-process (memory store). */
   private withLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.locks.get(id) || Promise.resolve();
-    const run = prev.then(fn, fn);
-    this.locks.set(id, run.catch(() => undefined));
-    return run;
+    return this.store.withConversationLock(id, fn);
   }
 
   private async timeline(conv: Conversation, event: string, detail = '') {
@@ -109,10 +114,25 @@ export class ConversationService {
     return { conv, resumed: false };
   }
 
-  async startFromNdrEvent(ndr: NdrEvent, tmsApiKey: string): Promise<Conversation> {
+  /**
+   * Ingest one NDR event from a webhook or a poll.
+   * Idempotent per shipment and per logical NDR event (ndr_id): a duplicated,
+   * delayed or re-played event never opens a second conversation, even after the
+   * first conversation was resolved. Out-of-order events for *different* NDR ids
+   * are treated as separate events (documented limitation).
+   */
+  async startFromNdrEvent(ndr: NdrEvent, tmsApiKey: string): Promise<IngestResult> {
     const keyHash = hashKey(tmsApiKey);
     const existing = await this.store.getOpenConversationByAwb(ndr.awb, keyHash);
-    if (existing) return existing;
+    if (existing) return { conversation: existing, created: false, duplicate: true };
+
+    const ndrId = ndr.ndr_id || `synth:${hashKey(`${ndr.awb}|${ndr.reason_code}|${ndr.attempted_at || ''}`)}`;
+    const isNew = await this.store.markNdrIngested(ndrId, ndr.awb);
+    if (!isNew) {
+      // Same logical event already handled (conversation may be closed): never duplicate it.
+      const latest = await this.store.getConversationByAwb(ndr.awb, keyHash);
+      if (latest) return { conversation: latest, created: false, duplicate: true };
+    }
     const lang = pickAllowedLanguage(brandConfig(ndr.brand || 'Dellivery'), normalizeLang(ndr.customer?.preferred_language));
     const now = Date.now();
     const conv: Conversation = {
@@ -123,11 +143,11 @@ export class ConversationService {
       resolvedAt: null, invalidPinAttempts: 0,
     };
     await this.store.createConversation(conv);
-    await this.timeline(conv, 'NDR_RECEIVED', `${ndr.reason_code}`);
+    await this.timeline(conv, 'NDR_RECEIVED', `${ndr.reason_code} (${ndrId})`);
     await this.timeline(conv, 'CONVERSATION_OPENED', `ingested lang=${lang}`);
     await this.agentSay(conv, openingMessage(lang, ndr.reason_code, firstName(ndr.customer?.name)), { kind: 'opening' });
     await this.cacheShipment(ndr.awb, conv.brand, conv.reasonCode, null, lang);
-    return conv;
+    return { conversation: conv, created: true, duplicate: false };
   }
 
   async getConversation(id: string): Promise<Conversation> {

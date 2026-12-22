@@ -16,10 +16,14 @@ export interface AppConfig {
   databaseUrlDirect: string;
   /** Optional CA certificate (PEM) for verify-full TLS against the database. */
   databaseSslCa: string;
+  /** Bounded wait for the first database connection (Neon cold starts can exceed 10 s). */
+  dbInitTimeoutMs: number;
   /** Explicit opt-in for the in-memory store (dev/demo/tests). Required when no DB is configured in production. */
   allowMemoryStore: boolean;
   /** Optional shared token protecting ops/admin APIs (evaluator endpoints stay open). */
   opsApiToken: string;
+  /** Comma-separated allowed origins for CORS. Empty = allow all (pilot default). */
+  corsOrigin: string;
   /** Secret for encrypting TMS keys at rest (AES-256-GCM). */
   appSecret: string;
   /** Cooldown before retrying the primary model after a 404 (circuit breaker recovery). */
@@ -57,8 +61,10 @@ export function loadConfig(): AppConfig {
     databaseUrl: process.env.DATABASE_URL || '',
     databaseUrlDirect: process.env.DATABASE_URL_DIRECT || '',
     databaseSslCa: process.env.DATABASE_SSL_CA || '',
+    dbInitTimeoutMs: num('DB_INIT_TIMEOUT_MS', 20000),
     allowMemoryStore: process.env.ALLOW_MEMORY_STORE === 'true',
     opsApiToken: process.env.OPS_API_TOKEN || '',
+    corsOrigin: process.env.CORS_ORIGIN || '',
     appSecret: process.env.APP_SECRET || '',
     llmPrimaryCooldownMs: num('LLM_PRIMARY_COOLDOWN_MS', 10 * 60_000),
     enableEvalApi: process.env.ENABLE_EVAL_API !== 'false',

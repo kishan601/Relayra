@@ -22,6 +22,12 @@ export interface ConversationFilter {
 
 export interface Store {
   kind: 'memory' | 'postgres';
+  /**
+   * Serialises all mutations of one conversation across every application
+   * instance (Postgres advisory lock) or within the process (memory).
+   * The lock is released automatically if the holder crashes.
+   */
+  withConversationLock<T>(id: string, fn: () => Promise<T>): Promise<T>;
   createConversation(c: Conversation): Promise<Conversation>;
   getConversation(id: string): Promise<Conversation | null>;
   getConversationByAwb(awb: string, tmsKeyHash: string): Promise<Conversation | null>;
@@ -41,6 +47,8 @@ export interface Store {
   getOperation(id: string): Promise<Operation | null>;
   findOperationByIdempotencyKey(key: string): Promise<Operation | null>;
   listOperations(conversationId?: string): Promise<Operation[]>;
+  /** Records an ingested NDR event id. Returns false when it was already ingested (atomic). */
+  markNdrIngested(ndrId: string, awb: string): Promise<boolean>;
   addTimeline(e: TimelineEvent): Promise<TimelineEvent>;
   listTimeline(conversationId: string): Promise<TimelineEvent[]>;
   upsertShipmentCache(c: ShipmentCache): Promise<void>;
@@ -53,6 +61,13 @@ const clone = <T,>(v: T): T => structuredClone(v);
 
 export class MemoryStore implements Store {
   kind = 'memory' as const;
+  private locks = new Map<string, Promise<unknown>>();
+  async withConversationLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(id) || Promise.resolve();
+    const run = prev.then(fn, fn);
+    this.locks.set(id, run.catch(() => undefined));
+    return run;
+  }
   private conversations = new Map<string, Conversation>();
   private messages = new Map<string, Message[]>();
   private operations = new Map<string, Operation>();
@@ -131,6 +146,12 @@ export class MemoryStore implements Store {
     let arr = [...this.operations.values()];
     if (conversationId) arr = arr.filter((o) => o.conversationId === conversationId);
     return arr.sort((a, b) => a.createdAt - b.createdAt).map(clone);
+  }
+  private ingested = new Set<string>();
+  async markNdrIngested(ndrId: string) {
+    if (this.ingested.has(ndrId)) return false;
+    this.ingested.add(ndrId);
+    return true;
   }
   async addTimeline(e: TimelineEvent) {
     const arr = this.timeline.get(e.conversationId) || [];

@@ -7,7 +7,7 @@ import type { AppConfig } from './config.js';
 import type { Store } from './store/store.js';
 import type { TmsProvider } from './tms/client.js';
 import { TmsError } from './tms/client.js';
-import { AppError, ConversationService, hashKey } from './services/conversations.js';
+import { AppError, ConversationService } from './services/conversations.js';
 import { listBrandConfigs } from './config/brands.js';
 import type { Conversation } from './types.js';
 
@@ -27,7 +27,8 @@ export function createApp(deps: {
 }) {
   const { config, store, tms, service } = deps;
   const app = express();
-  app.use(cors());
+  // CORS: allow-list when CORS_ORIGIN is set (production), otherwise open (pilot default).
+  app.use(cors(config.corsOrigin ? { origin: config.corsOrigin.split(',').map((s) => s.trim()) } : undefined));
   app.use(express.json({ limit: '1mb' }));
 
   // minimal structured request log (never bodies/keys)
@@ -188,8 +189,8 @@ export function createApp(deps: {
     const ndr = body.ndr || body.data || body;
     if (!ndr.awb || !ndr.reason_code) return res.status(400).json({ error: 'Invalid webhook payload' });
     const key = (req.header('x-tms-key') || config.tmsApiKey || 'simulator');
-    const conv = await service.startFromNdrEvent(ndr, key);
-    res.json({ ok: true, conversation_id: conv.id });
+    const r = await service.startFromNdrEvent(ndr, key);
+    res.json({ ok: true, conversation_id: r.conversation.id, duplicate: r.duplicate });
   }));
 
   const pollSchema = z.object({ tms_api_key: z.string().optional() }).optional();
@@ -203,9 +204,8 @@ export function createApp(deps: {
       const r = await tms.listNdr(key, { status: 'open', page, perPage: 50 });
       for (const ndr of r.data) {
         seen += 1;
-        const existing = await store.getConversationByAwb(ndr.awb, hashKey(key));
-        await service.startFromNdrEvent(ndr, key);
-        if (!existing) created += 1;
+        const r = await service.startFromNdrEvent(ndr, key);
+        if (r.created) created += 1;
       }
       page = r.nextPage;
       if (page && page > 500) break; // safety bound
@@ -225,8 +225,8 @@ export function createApp(deps: {
     const ndr = await tms.createSandboxNdr(key, {
       reason_code: body.reason_code, language: body.language, customer_name: body.customer_name,
     });
-    const conv = await service.startFromNdrEvent(ndr, key);
-    res.json({ ndr, conversation_id: conv.id });
+    const r = await service.startFromNdrEvent(ndr, key);
+    res.json({ ndr, conversation_id: r.conversation.id });
   }));
 
   // JSON 404 for unknown API routes (instead of Express' HTML default).

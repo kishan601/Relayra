@@ -111,6 +111,28 @@ async function main() {
 
   // failure injection
   {
+    // The 429/5xx retry logic lives in the competition HTTP client: exercise it against a
+    // real local HTTP server that returns 429 (Retry-After) once and 503 once.
+    const http = await import('node:http');
+    const { CompetitionTmsProvider } = await import('../src/tms/client.js');
+    let hits = 0;
+    const srv = http.createServer((_req, res) => {
+      hits++;
+      if (hits === 1) { res.writeHead(429, { 'retry-after': '0' }); res.end('{}'); return; }
+      if (hits === 2) { res.writeHead(503); res.end('{}'); return; }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ awb: 'X', status: 'NDR' }));
+    });
+    await new Promise<void>((r) => srv.listen(0, r));
+    const port = (srv.address() as any).port;
+    const client = new CompetitionTmsProvider(`http://127.0.0.1:${port}`);
+    const ship = await client.getShipment('test-key', 'X');
+    srv.close();
+    assert.equal(ship.status, 'NDR');
+    assert.equal(hits, 3); // 429 -> retried, 503 -> retried, then success
+    ok('TMS client retries 429 (Retry-After) and 503, then succeeds');
+  }
+  {
     sim.setFailMode('lostResponse');
     const ndr = await fresh('CUSTOMER_NOT_REACHABLE');
     const cid = await start(ndr.awb);
@@ -462,22 +484,70 @@ async function main() {
     ok('P6-E model timeout falls back to deterministic interpretation');
   }
 
-  // Ingestion: webhook creates a conversation and is deduplicated.
+  // Ingestion: webhook creates a conversation, deduplicates, and never re-opens a closed event.
   {
-    const payload = { ndr: { awb: 'DLVHOOK100001', reason_code: 'ADDRESS_ISSUE', brand: 'Plum', customer: { name: 'Hook User', preferred_language: 'en' } } };
+    const payload = { ndr: { ndr_id: 'NDRHOOK1', awb: 'DLVHOOK100001', reason_code: 'ADDRESS_ISSUE', brand: 'Plum', customer: { name: 'Hook User', preferred_language: 'en' } } };
     const r1 = await request(app).post('/api/webhooks/tms').set('x-tms-key', 'simulator').send(payload).expect(200);
     assert.ok(r1.body.conversation_id);
     const r2 = await request(app).post('/api/webhooks/tms').set('x-tms-key', 'simulator').send(payload).expect(200);
     assert.equal(r2.body.conversation_id, r1.body.conversation_id); // deduplicated
+    assert.equal(r2.body.duplicate, true);
+    // close the conversation, then replay the SAME logical event
+    const cid = r1.body.conversation_id;
+    await request(app).post(`/api/conversations/${cid}/takeover`).send({ operator: 'op1' }).expect(200);
+    await request(app).post(`/api/conversations/${cid}/resolve`).send({ operator: 'op1' }).expect(200);
+    const r3 = await request(app).post('/api/webhooks/tms').set('x-tms-key', 'simulator').send(payload).expect(200);
+    assert.equal(r3.body.conversation_id, cid); // no new conversation for a replayed event
+    assert.equal(r3.body.duplicate, true);
     assert.equal((await request(app).post('/api/webhooks/tms').send({})).status, 400);
-    ok('webhook ingestion creates + deduplicates conversations');
+    ok('webhook ingestion deduplicates, including after closure');
   }
 
-  // Ingestion: polling walks all pages of open NDRs.
+  // Ingestion: concurrent duplicate webhooks produce exactly one conversation.
   {
-    const r = await request(app).post('/api/admin/poll').send({}).expect(200);
-    assert.ok(r.body.seen >= 12, `seen=${r.body.seen}`);
-    ok('polling ingestion consumes open NDRs from the TMS');
+    const payload = { ndr: { ndr_id: 'NDRHOOK2', awb: 'DLVHOOK100002', reason_code: 'CUSTOMER_NOT_REACHABLE', brand: 'boAt', customer: { name: 'Hook Two', preferred_language: 'en' } } };
+    await Promise.all([
+      request(app).post('/api/webhooks/tms').set('x-tms-key', 'simulator').send(payload),
+      request(app).post('/api/webhooks/tms').set('x-tms-key', 'simulator').send(payload),
+    ]);
+    const list = await request(app).get('/api/conversations');
+    const forAwb = list.body.conversations.filter((c: any) => c.awb === 'DLVHOOK100002');
+    assert.equal(forAwb.length, 1);
+    ok('concurrent duplicate webhooks -> exactly one conversation');
+  }
+
+  // Ingestion: polling walks open NDRs and is idempotent.
+  {
+    const r1 = await request(app).post('/api/admin/poll').send({}).expect(200);
+    assert.ok(r1.body.seen >= 12, `seen=${r1.body.seen}`);
+    const r2 = await request(app).post('/api/admin/poll').send({}).expect(200);
+    assert.equal(r2.body.created, 0); // already ingested -> no duplicates
+    ok('polling ingestion consumes open NDRs and is idempotent');
+  }
+
+  // Brand configuration semantics (P11).
+  {
+    const brands = await import('../src/config/brands.js');
+    assert.equal(brands.sanitizeOverrides('not-an-array').size, 0); // malformed shape -> defaults
+    assert.equal(brands.sanitizeOverrides([]).size, 0); // empty config
+    assert.equal(brands.sanitizeOverrides([{ brand: 'A', tone: 'formal', extra: true }]).size, 0); // unknown property (strict)
+    assert.equal(brands.sanitizeOverrides([{ brand: 'A', languages: ['fr'] }]).size, 0); // unsupported language
+    assert.equal(brands.sanitizeOverrides([{ brand: 'A', allowedActions: ['SELF_DESTRUCT'] }]).size, 0); // invalid action
+    assert.equal(brands.sanitizeOverrides([{ brand: 'A', tone: 'shouty' }]).size, 0); // invalid tone
+    assert.equal(brands.sanitizeOverrides([{ tone: 'formal' }]).size, 0); // missing brand
+    const dup = brands.sanitizeOverrides([{ brand: 'Dup', tone: 'polite' }, { brand: 'Dup', tone: 'formal' }]);
+    assert.equal(dup.get('Dup')?.tone, 'formal'); // duplicates: last valid wins
+    const partial = brands.sanitizeOverrides([{ brand: 'Known', languages: ['hi'] }]);
+    assert.deepEqual(partial.get('Known'), { languages: ['hi'] }); // missing fields allowed
+    brands.__setBrandOverridesForTesting(new Map([['SafetyBrand', { allowedActions: ['RTO_CONFIRM'] }]]));
+    try {
+      assert.equal(brands.actionAllowed('SafetyBrand', 'OPT_OUT'), true); // cannot be disabled
+      assert.equal(brands.actionAllowed('SafetyBrand', 'REATTEMPT'), false);
+      assert.equal(brands.brandConfig('Totally Unknown Brand').tone, 'polite'); // unknown brand -> defaults
+    } finally {
+      brands.__setBrandOverridesForTesting(null);
+    }
+    ok('P11 brand config validation semantics (10 cases) + safety invariants');
   }
 
   // duplicate start resumes the same conversation (no duplicate conversations)

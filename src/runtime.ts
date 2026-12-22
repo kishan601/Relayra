@@ -32,8 +32,10 @@ export function defaultConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     databaseUrl: '',
     databaseUrlDirect: '',
     databaseSslCa: '',
+    dbInitTimeoutMs: 20000,
     allowMemoryStore: true,
     opsApiToken: '',
+    corsOrigin: '',
     appSecret: '',
     llmPrimaryCooldownMs: 10 * 60_000,
     enableEvalApi: true,
@@ -78,7 +80,7 @@ export async function buildRuntime(config: AppConfig): Promise<Runtime> {
     try {
       await Promise.race([
         pg.init(),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('db init timeout')), 4000)),
+        new Promise((_, rej) => setTimeout(() => rej(new Error(`db init timeout after ${config.dbInitTimeoutMs}ms`)), config.dbInitTimeoutMs)),
       ]);
       connected = true;
     } catch (e) {

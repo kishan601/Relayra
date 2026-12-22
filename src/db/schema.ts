@@ -22,6 +22,9 @@ export const conversations = pgTable('conversations', {
   lastCustomerAt: bigint('last_customer_at', { mode: 'number' }),
   resolvedAt: bigint('resolved_at', { mode: 'number' }),
   invalidPinAttempts: bigint('invalid_pin_attempts', { mode: 'number' }).notNull().default(0),
+  // Cross-instance processing lease (pooler-safe mutex); not part of the domain object.
+  leaseOwner: text('lease_owner'),
+  leaseUntil: bigint('lease_until', { mode: 'number' }),
 }, (t) => [
   index('conv_awb_idx').on(t.awb),
   index('conv_awb_key_idx').on(t.awb, t.tmsKeyHash),
@@ -59,6 +62,13 @@ export const timelineEvents = pgTable('timeline_events', {
   detail: text('detail').notNull(),
   at: bigint('at', { mode: 'number' }).notNull(),
 }, (t) => [index('tl_conv_idx').on(t.conversationId)]);
+
+/** Durable ingestion dedupe: one row per logical NDR event (webhook or poll). */
+export const ingestedNdrEvents = pgTable('ingested_ndr_events', {
+  ndrId: text('ndr_id').primaryKey(),
+  awb: text('awb').notNull(),
+  ingestedAt: bigint('ingested_at', { mode: 'number' }).notNull(),
+}, (t) => [index('ingested_awb_idx').on(t.awb)]);
 
 export const shipmentCache = pgTable('shipment_cache', {
   awb: text('awb').primaryKey(),

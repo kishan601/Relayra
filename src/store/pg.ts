@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
@@ -12,8 +13,8 @@ import type { ConversationFilter, ShipmentCache, Store } from './store.js';
  * - If a CA is supplied, it is used for strict verification (the sslmode parameter is dropped so the CA applies).
  * - A Neon host without any sslmode still gets TLS (Neon requires it) rather than a silent plaintext attempt.
  */
-export function poolConfig(databaseUrl: string, sslCa = ''): pg.PoolConfig {
-  const base: pg.PoolConfig = { connectionString: databaseUrl, connectionTimeoutMillis: 5000, max: 10 };
+export function poolConfig(databaseUrl: string, sslCa = '', connectTimeoutMs = 15000): pg.PoolConfig {
+  const base: pg.PoolConfig = { connectionString: databaseUrl, connectionTimeoutMillis: connectTimeoutMs, max: 10 };
   let hostname = '';
   let hasSslmode = false;
   try {
@@ -42,6 +43,8 @@ CREATE TABLE IF NOT EXISTS conversations (
   invalid_pin_attempts BIGINT NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS conv_awb_idx ON conversations(awb);
 CREATE INDEX IF NOT EXISTS conv_awb_key_idx ON conversations(awb, tms_key_hash);
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS lease_owner TEXT;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS lease_until BIGINT;
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
   role TEXT NOT NULL, text TEXT NOT NULL, at BIGINT NOT NULL, meta JSONB);
@@ -60,6 +63,9 @@ CREATE INDEX IF NOT EXISTS tl_conv_idx ON timeline_events(conversation_id);
 CREATE TABLE IF NOT EXISTS shipment_cache (
   awb TEXT PRIMARY KEY, brand TEXT NOT NULL, reason_code TEXT NOT NULL, status TEXT NOT NULL,
   payment_mode TEXT NOT NULL, language TEXT NOT NULL, updated_at BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS ingested_ndr_events (
+  ndr_id TEXT PRIMARY KEY, awb TEXT NOT NULL, ingested_at BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS ingested_awb_idx ON ingested_ndr_events(awb);
 `;
 
 /** PostgreSQL store (Drizzle). Falls back gracefully: caller catches init errors and uses MemoryStore. */
@@ -68,14 +74,47 @@ export class PgStore implements Store {
   private pool: pg.Pool;
   private db: NodePgDatabase<typeof schema>;
 
-  constructor(databaseUrl: string, private appSecret = '', sslCa = '') {
-    this.pool = new pg.Pool(poolConfig(databaseUrl, sslCa));
+  constructor(databaseUrl: string, private appSecret = '', sslCa = '', connectTimeoutMs = 15000) {
+    this.pool = new pg.Pool(poolConfig(databaseUrl, sslCa, connectTimeoutMs));
     this.db = drizzle(this.pool, { schema });
   }
 
   async init(): Promise<void> {
     await this.pool.query('SELECT 1');
     await this.pool.query(DDL);
+  }
+
+  /**
+   * Cross-instance mutual exclusion for one conversation via a lease on the
+   * conversation row. Session advisory locks are NOT reliable through a
+   * transaction-pooling endpoint (e.g. Neon's pooled URL) - verified empirically -
+   * whereas a conditional UPDATE lease is pooler-safe and crash-safe (expires).
+   * Lease TTL bounds a crashed holder; processing is bounded by TMS timeouts.
+   */
+  async withConversationLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const owner = randomUUID();
+    const leaseTtlMs = 120_000;
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      const now = Date.now();
+      const r = await this.pool.query(
+        `UPDATE conversations SET lease_owner = $2, lease_until = $3
+         WHERE id = $1 AND (lease_owner IS NULL OR lease_until < $4)
+         RETURNING id`,
+        [id, owner, now + leaseTtlMs, now],
+      );
+      if ((r.rowCount ?? 0) > 0) break;
+      if (Date.now() > deadline) throw new Error('conversation busy: could not acquire lease');
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    try {
+      return await fn();
+    } finally {
+      await this.pool.query(
+        'UPDATE conversations SET lease_owner = NULL, lease_until = NULL WHERE id = $1 AND lease_owner = $2',
+        [id, owner],
+      ).catch(() => undefined);
+    }
   }
 
   private convRow(c: Conversation) {
@@ -184,6 +223,13 @@ export class PgStore implements Store {
       ? await this.db.select().from(schema.operations).where(eq(schema.operations.conversationId, conversationId)).orderBy(schema.operations.createdAt)
       : await this.db.select().from(schema.operations).orderBy(schema.operations.createdAt);
     return rows.map((r) => this.fromOp(r));
+  }
+  async markNdrIngested(ndrId: string, awb: string) {
+    const r = await this.pool.query(
+      'INSERT INTO ingested_ndr_events (ndr_id, awb, ingested_at) VALUES ($1, $2, $3) ON CONFLICT (ndr_id) DO NOTHING RETURNING ndr_id',
+      [ndrId, awb, Date.now()],
+    );
+    return (r.rowCount ?? 0) > 0;
   }
   async addTimeline(e: TimelineEvent) {
     await this.db.insert(schema.timelineEvents).values({ id: e.id, conversationId: e.conversationId, awb: e.awb, event: e.event, detail: e.detail, at: e.at });
