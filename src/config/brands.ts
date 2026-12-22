@@ -14,12 +14,22 @@ const TONES = ['polite', 'friendly', 'formal'] as const;
 const LANGS = ['en', 'hi', 'hinglish', 'ta'] as const;
 const ACTIONS = ['REATTEMPT', 'ADDRESS_UPDATE', 'PAYMENT_MODE_PREPAID', 'RTO_CONFIRM', 'OPT_OUT'] as const;
 
+// Strict: unknown properties are rejected (typos must not be silently ignored).
 const OverrideSchema = z.object({
   brand: z.string().min(1),
   tone: z.enum(TONES).optional(),
   languages: z.array(z.enum(LANGS)).optional(),
   allowedActions: z.array(z.enum(ACTIONS)).optional(),
-});
+}).strict();
+
+/**
+ * Configuration failure semantics (documented decision):
+ * - malformed JSON          -> the whole configuration is ignored (defaults), with a warning.
+ * - invalid/unknown-key entry -> that entry is dropped, with a warning.
+ * - duplicate brand entries  -> the last valid entry wins, with a warning.
+ * Invalid brand configuration can only *restrict* behaviour; it is never fatal and
+ * can never widen safety boundaries (OPT_OUT is always allowed).
+ */
 
 /**
  * Validate untrusted brand overrides (e.g. from BRAND_CONFIG_JSON).
@@ -36,6 +46,7 @@ export function sanitizeOverrides(raw: unknown): Map<string, Partial<BrandConfig
       continue;
     }
     const v = parsed.data;
+    if (map.has(v.brand)) console.warn(`[relayra] duplicate brand config for '${v.brand}': last entry wins`);
     map.set(v.brand, {
       ...(v.tone ? { tone: v.tone } : {}),
       ...(v.languages?.length ? { languages: v.languages } : {}),
