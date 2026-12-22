@@ -1,4 +1,4 @@
-import type { OperationType } from '../types.js';
+import type { Lang, OperationType } from '../types.js';
 
 export interface BrandConfig {
   brand: string;
@@ -56,4 +56,16 @@ export function actionAllowed(brand: string, type: OperationType): boolean {
   // OPT_OUT is a legal right, never brand-configurable.
   if (type === 'OPT_OUT') return true;
   return brandConfig(brand).allowedActions.includes(type);
+}
+
+/**
+ * Brand language policy for agent-initiated messages: keep the requested
+ * language when the brand enables it, otherwise use the brand's first enabled
+ * language (English when none are configured). Customer-script detection during
+ * the conversation is unaffected.
+ */
+export function pickAllowedLanguage(config: Pick<BrandConfig, 'languages'>, requested: Lang): Lang {
+  if (config.languages.includes(requested)) return requested;
+  const first = config.languages[0];
+  return first === 'hi' || first === 'hinglish' || first === 'ta' ? first : 'en';
 }

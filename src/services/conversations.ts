@@ -12,7 +12,7 @@ import {
 } from '../lib/text.js';
 import { isStopMessage } from '../llm/deterministic.js';
 import { formatAddress as _fa, openingMessage, slotLabel, tpl } from '../lib/templates.js';
-import { actionAllowed } from '../config/brands.js';
+import { actionAllowed, brandConfig, pickAllowedLanguage } from '../config/brands.js';
 
 export class AppError extends Error {
   constructor(public status: number, message: string) { super(message); this.name = 'AppError'; }
@@ -86,7 +86,7 @@ export class ConversationService {
     }
     if (!ndr) throw new AppError(404, `Shipment ${awb} not found in TMS`);
 
-    const lang = normalizeLang(ndr.customer?.preferred_language);
+    const lang = pickAllowedLanguage(brandConfig(ndr.brand || 'Dellivery'), normalizeLang(ndr.customer?.preferred_language));
     const now = Date.now();
     const conv: Conversation = {
       id: randomUUID(), awb, tmsKeyHash: keyHash, tmsApiKey,
@@ -113,7 +113,7 @@ export class ConversationService {
     const keyHash = hashKey(tmsApiKey);
     const existing = await this.store.getOpenConversationByAwb(ndr.awb, keyHash);
     if (existing) return existing;
-    const lang = normalizeLang(ndr.customer?.preferred_language);
+    const lang = pickAllowedLanguage(brandConfig(ndr.brand || 'Dellivery'), normalizeLang(ndr.customer?.preferred_language));
     const now = Date.now();
     const conv: Conversation = {
       id: randomUUID(), awb: ndr.awb, tmsKeyHash: keyHash, tmsApiKey,
@@ -752,6 +752,7 @@ export class ConversationService {
     const stats = this.reasoning.llmStats;
     const inTokens = stats?.inputTokens || 0;
     const outTokens = stats?.outputTokens || 0;
+    const pricingConfigured = this.cfg.inrPer1kInputTokens > 0 || this.cfg.inrPer1kOutputTokens > 0;
     const estCostInr = (inTokens / 1000) * this.cfg.inrPer1kInputTokens + (outTokens / 1000) * this.cfg.inrPer1kOutputTokens;
     const rescued = rescuedConvIds.size;
     return {
@@ -777,8 +778,9 @@ export class ConversationService {
         inputTokens: inTokens, outputTokens: outTokens,
       } : null,
       llmMessagesProcessed: this.llmCalls,
-      estimatedLlmCostInr: Math.round(estCostInr * 100) / 100,
-      costPerRescuedShipmentInr: rescued ? Math.round((estCostInr / rescued) * 100) / 100 : null,
+      // null (not ₹0) when no provider pricing is configured, so the console never shows a fake zero.
+      estimatedLlmCostInr: pricingConfigured ? Math.round(estCostInr * 100) / 100 : null,
+      costPerRescuedShipmentInr: rescued && pricingConfigured ? Math.round((estCostInr / rescued) * 100) / 100 : null,
       storeKind: this.store.kind,
       tmsKind: this.tms.kind,
     };

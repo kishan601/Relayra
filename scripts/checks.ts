@@ -153,7 +153,20 @@ async function main() {
   {
     const m = await request(app).get('/api/metrics');
     assert.ok(m.body.shipmentsRescued > 0);
-    ok('metrics genuine');
+    // no provider pricing configured -> null, never a misleading ₹0
+    assert.equal(m.body.costPerRescuedShipmentInr, null);
+    assert.equal(m.body.estimatedLlmCostInr, null);
+    ok('metrics genuine; cost is null (not ₹0) without pricing');
+  }
+
+  // Phase 5: per-brand language policy is actually applied
+  {
+    const { pickAllowedLanguage, brandConfig } = await import('../src/config/brands.js');
+    assert.equal(pickAllowedLanguage(brandConfig('Plum'), 'ta'), 'ta'); // defaults allow all
+    assert.equal(pickAllowedLanguage({ languages: ['hi'] }, 'ta'), 'hi'); // restricted brand falls back
+    assert.equal(pickAllowedLanguage({ languages: ['ta', 'en'] }, 'hinglish'), 'ta');
+    assert.equal(pickAllowedLanguage({ languages: [] }, 'hi'), 'en');
+    ok('P5 brand language policy enforced');
   }
 
   /* ---------------- audit regressions (F-01 … F-11) ---------------- */
