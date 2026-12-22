@@ -24,6 +24,10 @@ export interface LlmStats {
   lastLatencyMs: number;
   inputTokens: number;
   outputTokens: number;
+  /** Model identifier that produced the most recent successful response (provenance). */
+  lastModel: string | null;
+  /** Per-model response counts for this process. */
+  modelsUsed: Record<string, number>;
 }
 
 export interface LlmProvider {
@@ -77,10 +81,16 @@ Do not invent dates, slots, addresses or pincodes that the customer did not prov
 
 export class NvidiaLlmProvider implements LlmProvider {
   readonly name = 'nvidia';
-  readonly stats: LlmStats = { calls: 0, errors: 0, primaryUnavailable: false, fallbackModelUsed: false, lastLatencyMs: 0, inputTokens: 0, outputTokens: 0 };
+  readonly stats: LlmStats = {
+    calls: 0, errors: 0, primaryUnavailable: false, fallbackModelUsed: false,
+    lastLatencyMs: 0, inputTokens: 0, outputTokens: 0, lastModel: null, modelsUsed: {},
+  };
+  private primaryUnavailableUntil = 0;
 
   constructor(private cfg: {
     apiKey: string; baseUrl: string; model: string; fallbackModel: string; timeoutMs: number;
+    /** Circuit-breaker cooldown before the primary model is retried after a 404. */
+    cooldownMs?: number;
   }) {}
 
   private async chatOnce(model: string, messages: { role: string; content: string }[]): Promise<{ content: string; usage?: any }> {
@@ -104,6 +114,10 @@ export class NvidiaLlmProvider implements LlmProvider {
         throw err;
       }
       const content = json?.choices?.[0]?.message?.content || '';
+      // Record provenance: which model actually answered (primary vs fallback).
+      const servedModel = json?.model || model;
+      this.stats.lastModel = servedModel;
+      this.stats.modelsUsed[servedModel] = (this.stats.modelsUsed[servedModel] || 0) + 1;
       if (json?.usage) {
         this.stats.inputTokens += Number(json.usage.prompt_tokens || 0);
         this.stats.outputTokens += Number(json.usage.completion_tokens || 0);
@@ -132,14 +146,14 @@ export class NvidiaLlmProvider implements LlmProvider {
     ];
     const attempt = async (model: string): Promise<LlmRaw | null> => {
       const { content } = await this.chatOnce(model, messages);
-      if (!content.trim()) return null;
-      const parsedJson = extractJson(content);
+      // Empty content happens with reasoning models when the token budget is spent
+      // on reasoning. Treat it like a parse failure and try the bounded repair.
+      const parsedJson = content.trim() ? extractJson(content) : null;
       if (!parsedJson) {
-        // one bounded repair attempt
         const repair = await this.chatOnce(model, [
           ...messages,
-          { role: 'assistant', content: content.slice(0, 500) },
-          { role: 'user', content: 'The previous reply was not valid JSON matching the schema. Reply again with ONLY the JSON object, nothing else.' },
+          ...(content.trim() ? [{ role: 'assistant', content: content.slice(0, 500) }] : []),
+          { role: 'user', content: 'Reply again with ONLY the JSON object matching the schema, nothing else.' },
         ]);
         const repaired = extractJson(repair.content);
         return repaired ? this.normalize(repaired) : null;
@@ -147,19 +161,25 @@ export class NvidiaLlmProvider implements LlmProvider {
       return this.normalize(parsedJson);
     };
     try {
-      if (!this.stats.primaryUnavailable) {
+      const primaryCoolingDown = Date.now() < this.primaryUnavailableUntil;
+      if (!primaryCoolingDown) {
         try {
           const out = await attempt(this.cfg.model);
+          // recovered (or still healthy)
+          this.stats.primaryUnavailable = false;
           this.stats.lastLatencyMs = Date.now() - started;
           return out;
         } catch (e: any) {
           if (e?.status === 404) {
-            // mandated model deployment not provisioned for this account — circuit-break to fallback
+            // mandated model not routable for this account right now: open the breaker for a cooldown
+            this.primaryUnavailableUntil = Date.now() + (this.cfg.cooldownMs ?? 10 * 60_000);
             this.stats.primaryUnavailable = true;
           } else {
             throw e;
           }
         }
+      } else {
+        this.stats.primaryUnavailable = true;
       }
       if (this.cfg.fallbackModel && this.cfg.fallbackModel !== this.cfg.model) {
         this.stats.fallbackModelUsed = true;
@@ -198,7 +218,10 @@ export class NvidiaLlmProvider implements LlmProvider {
 /** Scripted provider for tests: returns queued raw interpretations. */
 export class MockLlmProvider implements LlmProvider {
   readonly name = 'mock';
-  readonly stats: LlmStats = { calls: 0, errors: 0, primaryUnavailable: false, fallbackModelUsed: false, lastLatencyMs: 0, inputTokens: 0, outputTokens: 0 };
+  readonly stats: LlmStats = {
+    calls: 0, errors: 0, primaryUnavailable: false, fallbackModelUsed: false,
+    lastLatencyMs: 0, inputTokens: 0, outputTokens: 0, lastModel: 'mock', modelsUsed: {},
+  };
   constructor(private queue: LlmRaw[] = []) {}
   push(item: LlmRaw) { this.queue.push(item); }
   async interpret(): Promise<LlmRaw | null> {
