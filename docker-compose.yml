@@ -12,6 +12,8 @@ services:
       NVIDIA_MODEL: nvidia/nemotron-3-ultra-550b-a55b
       LLM_PROVIDER: nvidia
       DATABASE_URL: postgres://relayra:relayra@db:5432/relayra
+      APP_SECRET: ${APP_SECRET:-dev-only-change-me}
+      OPS_API_TOKEN: ${OPS_API_TOKEN:-}
       ENABLE_EVAL_API: "true"
       REMINDER_AFTER_MINUTES: ${REMINDER_AFTER_MINUTES:-120}
     depends_on:

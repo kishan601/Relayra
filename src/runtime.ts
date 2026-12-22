@@ -30,6 +30,10 @@ export function defaultConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     llmProvider: 'deterministic',
     llmTimeoutMs: 20000,
     databaseUrl: '',
+    allowMemoryStore: true,
+    opsApiToken: '',
+    appSecret: '',
+    llmPrimaryCooldownMs: 10 * 60_000,
     enableEvalApi: true,
     reminderAfterMinutes: 120,
     pollNdrMinutes: 0,
@@ -55,14 +59,15 @@ export function buildReasoning(config: AppConfig): ReasoningService {
     model: config.nvidiaModel,
     fallbackModel: config.nvidiaFallbackModel,
     timeoutMs: config.llmTimeoutMs,
+    cooldownMs: config.llmPrimaryCooldownMs,
   });
   return new ReasoningService(provider);
 }
 
 export async function buildRuntime(config: AppConfig): Promise<Runtime> {
-  let store: Store = new MemoryStore();
+  let store: Store;
   if (config.databaseUrl) {
-    const pg = new PgStore(config.databaseUrl);
+    const pg = new PgStore(config.databaseUrl, config.appSecret);
     try {
       await Promise.race([
         pg.init(),
@@ -71,10 +76,25 @@ export async function buildRuntime(config: AppConfig): Promise<Runtime> {
       store = pg;
       console.log('[relayra] store=postgres');
     } catch (e) {
-      console.warn(`[relayra] Postgres unavailable (${(e as Error).message}); falling back to in-memory store`);
       await pg.close().catch(() => undefined);
+      // Never silently lose the operation ledger / conversation state in deployment.
+      if (!config.allowMemoryStore) {
+        throw new Error(
+          `Postgres unavailable (${(e as Error).message}). Refusing to start with a volatile store. ` +
+          'Fix DATABASE_URL or set ALLOW_MEMORY_STORE=true for a demo/dev run.',
+        );
+      }
+      console.warn(`[relayra] Postgres unavailable (${(e as Error).message}); ALLOW_MEMORY_STORE=true → in-memory store (state is lost on restart)`);
       store = new MemoryStore();
     }
+  } else {
+    if (!config.allowMemoryStore && process.env.NODE_ENV === 'production') {
+      throw new Error('DATABASE_URL is not set and ALLOW_MEMORY_STORE is not true. Refusing to start with a volatile store in production.');
+    }
+    if (!config.allowMemoryStore) {
+      console.warn('[relayra] DATABASE_URL not set → in-memory store (dev mode; set ALLOW_MEMORY_STORE=true to silence)');
+    }
+    store = new MemoryStore();
   }
   const tms = buildTms(config);
   const reasoning = buildReasoning(config);

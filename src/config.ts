@@ -12,6 +12,14 @@ export interface AppConfig {
   llmProvider: 'nvidia' | 'deterministic' | 'mock';
   llmTimeoutMs: number;
   databaseUrl: string;
+  /** Explicit opt-in for the in-memory store (dev/demo/tests). Required when no DB is configured in production. */
+  allowMemoryStore: boolean;
+  /** Optional shared token protecting ops/admin APIs (evaluator endpoints stay open). */
+  opsApiToken: string;
+  /** Secret for encrypting TMS keys at rest (AES-256-GCM). */
+  appSecret: string;
+  /** Cooldown before retrying the primary model after a 404 (circuit breaker recovery). */
+  llmPrimaryCooldownMs: number;
   enableEvalApi: boolean;
   reminderAfterMinutes: number;
   pollNdrMinutes: number;
@@ -43,6 +51,10 @@ export function loadConfig(): AppConfig {
       : 'nvidia'),
     llmTimeoutMs: num('LLM_TIMEOUT_MS', 20000),
     databaseUrl: process.env.DATABASE_URL || '',
+    allowMemoryStore: process.env.ALLOW_MEMORY_STORE === 'true',
+    opsApiToken: process.env.OPS_API_TOKEN || '',
+    appSecret: process.env.APP_SECRET || '',
+    llmPrimaryCooldownMs: num('LLM_PRIMARY_COOLDOWN_MS', 10 * 60_000),
     enableEvalApi: process.env.ENABLE_EVAL_API !== 'false',
     reminderAfterMinutes: num('REMINDER_AFTER_MINUTES', 120),
     pollNdrMinutes: num('POLL_NDR_MINUTES', 0),
