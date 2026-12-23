@@ -363,7 +363,8 @@ function CustomerChat({ initialId }: { initialId?: string; operator: string }) {
   const [error, setError] = useState('');
   const [demoReason, setDemoReason] = useState('CUSTOMER_NOT_REACHABLE');
   const [demoLang, setDemoLang] = useState('hinglish');
-  const [tmsKey, setTmsKey] = useState(() => localStorage.getItem('relayra-tms-key') || '');
+  // Credentials live only in component state for this page view - never in browser storage.
+  const [tmsKey, setTmsKey] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const loadList = useCallback(async () => {
@@ -385,7 +386,7 @@ function CustomerChat({ initialId }: { initialId?: string; operator: string }) {
   const createDemo = async () => {
     setError(''); setSending(true);
     try {
-      localStorage.setItem('relayra-tms-key', tmsKey);
+
       const r = await api.sandboxNdr({ reason_code: demoReason, language: demoLang, customer_name: 'Demo Customer', tms_api_key: tmsKey || undefined });
       await loadList();
       await loadConv(r.conversation_id);

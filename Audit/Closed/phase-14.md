@@ -184,3 +184,21 @@ of provider data or credentials (only the ops token and operator name stay in lo
 **P14-A: COMPLETE WITH LIMITATIONS. P14-B: COMPLETE WITH LIMITATIONS. PHASE 14: CLOSED.**
 Every P14-B acceptance criterion has executed evidence, and the complete interface is backed by the
 same Postgres profile storage and authenticated APIs introduced in P14-A.
+
+---
+
+## 21. Erratum (post-closure correction, recorded rather than rewritten)
+
+While answering an owner question about the TMS API key field in the demo customer chat, a defect was
+found that contradicts finding P14-B-02 as originally stated: `client/src/App.tsx` was persisting the
+pasted TMS API key in browser `localStorage` (`relayra-tms-key`) and restoring it on load. That
+violates the requirement that credentials are never stored in browser storage.
+
+- P14-B-02 is corrected: before this fix, the TMS API key was stored locally by the demo chat.
+- Fix: the TMS key now lives only in component state for the page view; no read/write to storage.
+- Regression: client `tsc -b` passes; browser E2E 16/16 passes after the fix.
+- Remaining local storage: the shared ops token (by design, needed for the ops console) and the
+  operator display name (not a credential).
+- Commit: see `fix(security): never persist the TMS API key in browser storage`.
+
+The original P14-B evidence text is preserved above; this erratum supersedes only P14-B-02.
