@@ -1,0 +1,68 @@
+{
+  "store": "postgres",
+  "initial-load": {
+    "ms": 91,
+    "apiRequests": 3,
+    "duplicates": 0,
+    "urls": [
+      "/api/metrics",
+      "/api/conversations",
+      "/api/health"
+    ],
+    "responses": [
+      {
+        "url": "/api/health",
+        "status": 200,
+        "size": 123
+      }
+    ]
+  },
+  "conversation-list": {
+    "ms": 5439,
+    "apiRequests": 0,
+    "duplicates": 0,
+    "urls": [],
+    "responses": [
+      {
+        "url": "/api/metrics",
+        "status": 200,
+        "size": 501
+      },
+      {
+        "url": "/api/conversations",
+        "status": 200,
+        "size": 22714
+      }
+    ]
+  },
+  "open-first-conversation": {
+    "ms": 851,
+    "apiRequests": 1,
+    "duplicates": 0,
+    "urls": [
+      "/api/conversations/7d04eb1e-31ce-4874-b68e-c0f0b05e0a83"
+    ],
+    "responses": [
+      {
+        "url": "/api/conversations/7d04eb1e-31ce-4874-b68e-c0f0b05e0a83",
+        "status": 200,
+        "size": 3646
+      }
+    ]
+  },
+  "switch-conversation": {
+    "ms": 860,
+    "apiRequests": 1,
+    "duplicates": 0,
+    "urls": [
+      "/api/conversations/f907a580-a9a8-48e0-9b1a-61a6464cf66a"
+    ],
+    "responses": [
+      {
+        "url": "/api/conversations/f907a580-a9a8-48e0-9b1a-61a6464cf66a",
+        "status": 200,
+        "size": 3615
+      }
+    ]
+  }
+}
