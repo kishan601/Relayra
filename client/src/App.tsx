@@ -99,7 +99,13 @@ function OpsConsole({ operator, goCustomer }: { operator: string; goCustomer: (i
   const [filters, setFilters] = useState({ reason: '', state: '', language: '', human: false, search: '' });
   const [busy, setBusy] = useState(false);
 
+  // Guards against overlapping background polls (a slow DB request must not pile up more).
+  const listInFlight = useRef(false);
+  const detailSeq = useRef(0);
+
   const refreshList = useCallback(async () => {
+    if (listInFlight.current) return; // dedupe: skip if the previous refresh is still running
+    listInFlight.current = true;
     const qs = new URLSearchParams();
     if (filters.reason) qs.set('reason', filters.reason);
     if (filters.state) qs.set('state', filters.state);
@@ -116,10 +122,16 @@ function OpsConsole({ operator, goCustomer }: { operator: string; goCustomer: (i
       setConvs(rows);
       setError('');
     } catch (e: any) { setError(e.message); }
+    finally { listInFlight.current = false; }
   }, [filters]);
 
   const refreshDetail = useCallback(async (id: string) => {
-    try { setDetail(await api.conversation(id)); } catch (e: any) { setError(e.message); }
+    const seq = ++detailSeq.current;
+    try {
+      const d = await api.conversation(id);
+      // Drop stale responses so switching conversations cannot render the previous one.
+      if (seq === detailSeq.current) setDetail(d);
+    } catch (e: any) { if (seq === detailSeq.current) setError(e.message); }
   }, []);
 
   useEffect(() => { void refreshList(); }, [refreshList]);

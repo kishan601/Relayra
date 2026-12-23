@@ -739,13 +739,11 @@ export class ConversationService {
     });
   }
 
+  /** List conversations with their shipment cache using a constant number of queries (no N+1). */
   async listWithCache(f: { reason?: string; state?: string; brand?: string; language?: string; human?: boolean }) {
-    const convs = await this.store.listConversations(f);
-    const out: { conv: Conversation; cache: Awaited<ReturnType<Store['getShipmentCache']>> }[] = [];
-    for (const conv of convs) {
-      out.push({ conv, cache: await this.store.getShipmentCache(conv.awb) });
-    }
-    return out;
+    const [convs, caches] = await Promise.all([this.store.listConversations(f), this.store.listShipmentCaches()]);
+    const byAwb = new Map(caches.map((c) => [c.awb, c]));
+    return convs.map((conv) => ({ conv, cache: byAwb.get(conv.awb) ?? null }));
   }
 
   async resolveManually(conversationId: string, operator: string): Promise<Conversation> {
@@ -761,8 +759,7 @@ export class ConversationService {
   /* ---------------- metrics (genuine data only) ---------------- */
 
   async metrics() {
-    const convs = await this.store.listConversations({});
-    const ops = await this.store.listOperations();
+    const [convs, ops] = await Promise.all([this.store.listConversations({}), this.store.listOperations()]);
     const succeeded = ops.filter((o) => o.status === 'SUCCEEDED');
     const rescuedConvIds = new Set(
       succeeded.filter((o) => ['REATTEMPT', 'ADDRESS_UPDATE', 'PAYMENT_MODE_PREPAID'].includes(o.type)).map((o) => o.conversationId),

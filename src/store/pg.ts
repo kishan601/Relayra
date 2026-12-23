@@ -97,6 +97,10 @@ export class PgStore implements Store {
   async init(): Promise<void> {
     await this.pool.query('SELECT 1');
     await this.pool.query(DDL);
+    // Pre-warm a few pooled connections so the first user request does not pay
+    // DNS + TLS handshake latency for every concurrent query.
+    const warm = Math.min(5, this.pool.options.max ?? 10);
+    await Promise.all(Array.from({ length: warm }, () => this.pool.query('SELECT 1').catch(() => undefined)));
   }
 
   /**
@@ -163,10 +167,12 @@ export class PgStore implements Store {
     return rows[0] ? this.fromRow(rows[0]) : null;
   }
   async getConversationByAwb(awb: string, keyHash: string) {
-    const rows = await this.db.select().from(schema.conversations)
-      .where(eq(schema.conversations.awb, awb)).orderBy(schema.conversations.createdAt);
-    const f = rows.filter((r) => r.tmsKeyHash === keyHash).sort((a: any, b: any) => Number(b.createdAt) - Number(a.createdAt))[0];
-    return f ? this.fromRow(f) : null;
+    // Indexed lookup on (awb, tms_key_hash) instead of scanning every row for the AWB.
+    const r = await this.pool.query(
+      'SELECT * FROM conversations WHERE awb = $1 AND tms_key_hash = $2 ORDER BY created_at DESC LIMIT 1',
+      [awb, keyHash],
+    );
+    return r.rows[0] ? this.fromRow(r.rows[0]) : null;
   }
   async getOpenConversationByAwb(awb: string, keyHash: string) {
     const c = await this.getConversationByAwb(awb, keyHash);

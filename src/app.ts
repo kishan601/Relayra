@@ -63,6 +63,13 @@ export function createApp(deps: {
     if (typeof anyErr?.status === 'number' && anyErr.status >= 400 && anyErr.status < 600) {
       return res.status(anyErr.status).json({ error: err instanceof Error ? err.message : 'Error' });
     }
+    // Database connectivity failures are transient infrastructure errors -> 503 (retryable),
+    // never an unhandled 500 stack trace.
+    const dbErrCodes = ['ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', '57P01', '08006', '08001'];
+    const msg = err instanceof Error ? err.message : '';
+    if (dbErrCodes.includes(anyErr?.code) || /timeout exceeded when trying to connect|Connection terminated|database system is/i.test(msg)) {
+      return res.status(503).json({ error: 'Database temporarily unavailable', retryable: true });
+    }
     console.error('[relayra] unhandled', err);
     return res.status(500).json({ error: 'Internal error' });
   };
@@ -140,10 +147,9 @@ export function createApp(deps: {
 
   app.get('/api/conversations/:id', wrap(async (req, res) => {
     const conv = await service.getConversation(req.params.id);
-    const [msgs, ops, tl] = await Promise.all([
-      store.listMessages(conv.id), store.listOperations(conv.id), store.listTimeline(conv.id),
+    const [msgs, ops, tl, cache] = await Promise.all([
+      store.listMessages(conv.id), store.listOperations(conv.id), store.listTimeline(conv.id), store.getShipmentCache(conv.awb),
     ]);
-    const cache = await store.getShipmentCache(conv.awb);
     res.json({
       conversation: publicConversation(conv, cache),
       messages: msgs.map((m) => ({ id: m.id, role: m.role, text: m.text, at: m.at })),
