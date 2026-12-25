@@ -25,6 +25,16 @@ export interface ProviderDiagnostics {
   modelAvailable: boolean | null; inferenceOk: boolean; latencyMs: number;
   errorClass: string | null; error: string | null;
 }
+export interface BrandRecordPublic {
+  name: string; tone: 'polite' | 'friendly' | 'formal';
+  languages: string[]; allowedActions: string[]; enabled: boolean;
+  createdAt: number; updatedAt: number;
+}
+export interface BrandInput {
+  name: string; tone: 'polite' | 'friendly' | 'formal';
+  languages: string[]; allowedActions: string[]; enabled?: boolean;
+}
+
 export interface ProviderInput {
   name: string; type: 'nvidia' | 'lmstudio' | 'custom'; baseUrl: string;
   apiKey?: string; model: string; fallbackModel?: string; enabled?: boolean;
@@ -95,5 +105,15 @@ export const api = {
         method: 'POST', body: JSON.stringify(model ? { model } : {}),
       }),
     reload: () => req<{ ok: boolean; note: string }>('/api/admin/ai-providers/reload', { method: 'POST', body: '{}' }),
+  },
+
+  // Persistent brand configuration (G11; requires OPS_API_TOKEN)
+  brands: {
+    list: () => req<{ brands: BrandRecordPublic[] }>('/api/admin/brands'),
+    create: (input: BrandInput) => req<BrandRecordPublic>('/api/admin/brands', { method: 'POST', body: JSON.stringify(input) }),
+    update: (name: string, input: BrandInput) => req<BrandRecordPublic>(`/api/admin/brands/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(input) }),
+    setEnabled: (name: string, enabled: boolean) =>
+      req<BrandRecordPublic>(`/api/admin/brands/${encodeURIComponent(name)}/enable`, { method: 'POST', body: JSON.stringify({ enabled }) }),
+    remove: (name: string) => req<{ ok: boolean }>(`/api/admin/brands/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   },
 };

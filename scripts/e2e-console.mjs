@@ -222,6 +222,17 @@ try {
   assert.equal((await page.content()).includes('sk-e2e-ultra-secret'), false);
   ok('settings: credential never rendered in the UI');
   await page.screenshot({ path: 'docs/e2e/settings-providers.png', fullPage: true });
+
+  // --- Settings → Brands (G11) ---
+  await page.getByRole('button', { name: 'Brands', exact: true }).click();
+  await page.getByRole('button', { name: 'Add brand' }).click();
+  await page.getByLabel('Brand name').fill('E2E Brand');
+  await page.getByLabel('Tone').selectOption('formal');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByText('E2E Brand').first().waitFor();
+  await page.getByText('Saved to PostgreSQL').waitFor();
+  ok('settings/brands: create a persistent brand configuration');
+  await page.screenshot({ path: 'docs/e2e/settings-brands.png', fullPage: true });
   mock.close();
 
   // --- screenshots (desktop + mobile) ---

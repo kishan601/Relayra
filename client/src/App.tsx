@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, getOpsToken, setOpsToken, type ChatMessage, type ConversationSummary, type OperationRow, type TimelineRow } from './api.js';
 import ProvidersSettings from './settings/ProvidersSettings.js';
+import BrandSettings from './settings/BrandSettings.js';
 
 const REASONS = ['', 'CUSTOMER_NOT_REACHABLE', 'ADDRESS_ISSUE', 'FUTURE_DELIVERY_REQUESTED', 'CUSTOMER_REFUSED', 'COD_NOT_READY'];
 const STATES = ['', 'OPEN', 'COLLECTING', 'AWAITING_CONFIRMATION', 'RESOLVED', 'RTO_CONFIRMED', 'OPTED_OUT', 'CLOSED_POLITE', 'HUMAN_HANDOFF', 'UNRESPONSIVE'];
@@ -38,6 +39,7 @@ function fmtDuration(sec: number | null) {
 export default function App() {
   const chatParam = new URLSearchParams(window.location.search).get('chat');
   const [view, setView] = useState<'ops' | 'customer' | 'settings'>(chatParam ? 'customer' : 'ops');
+  const [settingsTab, setSettingsTab] = useState<'providers' | 'brands'>('providers');
   const [operator, setOperator] = useState(() => localStorage.getItem('relayra-operator') || 'ops-rhea');
   const [opsToken, setOpsTokenState] = useState(() => getOpsToken());
   const [health, setHealth] = useState<any>(null);
@@ -61,6 +63,12 @@ export default function App() {
             <button onClick={() => setView('customer')} className={`rounded-md px-3 py-1.5 text-sm font-medium ${view === 'customer' ? 'bg-white text-emerald-900' : 'text-emerald-100 hover:bg-emerald-800'}`}>Customer Chat</button>
             <button onClick={() => setView('settings')} className={`rounded-md px-3 py-1.5 text-sm font-medium ${view === 'settings' ? 'bg-white text-emerald-900' : 'text-emerald-100 hover:bg-emerald-800'}`}>Settings</button>
           </nav>
+          {view === 'settings' && (
+            <div className="ml-2 flex gap-1 rounded-md bg-emerald-800 p-0.5 text-xs">
+              <button onClick={() => setSettingsTab('providers')} className={`rounded px-2.5 py-1 font-medium ${settingsTab === 'providers' ? 'bg-white text-emerald-900' : 'text-emerald-100'}`}>AI Providers</button>
+              <button onClick={() => setSettingsTab('brands')} className={`rounded px-2.5 py-1 font-medium ${settingsTab === 'brands' ? 'bg-white text-emerald-900' : 'text-emerald-100'}`}>Brands</button>
+            </div>
+          )}
           <div className="ml-auto flex items-center gap-3 text-xs">
             {health && (
               <span className="rounded-full bg-emerald-800 px-2.5 py-1">
@@ -84,7 +92,7 @@ export default function App() {
 
       {view === 'ops' && <OpsConsole operator={operator} goCustomer={(id) => { setView('customer'); history.replaceState({}, '', `?chat=${id}`); }} />}
       {view === 'customer' && <CustomerChat initialId={chatParam || undefined} operator={operator} />}
-      {view === 'settings' && <ProvidersSettings />}
+      {view === 'settings' && (settingsTab === 'providers' ? <ProvidersSettings /> : <BrandSettings />)}
     </div>
   );
 }
