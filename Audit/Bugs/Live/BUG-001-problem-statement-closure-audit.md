@@ -212,3 +212,33 @@ server/client TypeScript + Vite build PASS.
 | Bonus voice | OPEN (deferred, Batch 2 G07) |
 
 **Batch 1 verdict: COMPLETE WITH LIMITATIONS (not FULLY CLOSED).** All actionable engineering defects are fixed and verified. Two conditions remain BLOCKED on external infrastructure/pricing (G04 LM Studio run, G08 Docker build) and one is OWNER-DEPENDENT (G05 actual rates). Batch 2 is not started pending review.
+
+---
+
+## 12. Batch 2 results — G09, G10, G11, G07 (2026-12-22)
+
+| ID | Status | Evidence | Record |
+|---|---|---|---|
+| G09 | **CLOSED** | metrics dictionary, date filters, shipment-level dedupe, unknown outcomes visible; `checks` 52/52 | `Audit/Bugs/Closed/BUG-001-G09-metrics-dictionary.md` |
+| G10 | **CLOSED** | `GET /api/shipments/:awb/timeline` aggregates across conversations, bounded, tenant-scoped; `checks` 52/52 | `BUG-001-G10-shipment-timeline.md` |
+| G11 | **CLOSED** | `brand_configs` + migration 0003, `BrandConfigService`, ops-authenticated CRUD, Settings → Brands UI, no-restart propagation; `checks` 52/52, E2E 17/17 | `BUG-001-G11-persistent-brand-config.md` |
+| G07 | **DEFERRED (assessment complete)** | provider pricing/compliance/language report, no implementation or paid service | `Audit/Bugs/Live/BUG-001-G07-voice-feasibility.md` |
+
+### Updated compliance matrix (after Batch 2)
+| Criterion | Status |
+|---|---|
+| M1 | CLOSED |
+| M2 | CLOSED |
+| M3 | PARTIAL (G04 held-out generalisation — LM Studio BLOCKED) |
+| M4 | PARTIAL (shipment-wide timeline now available via API; final delivery outcome not reported by TMS sandbox) |
+| M5 | PARTIAL (G08 Docker BLOCKED; metrics semantics corrected) |
+| M6 | CLOSED |
+| Evaluator contract | CLOSED |
+| G1 | PARTIAL (G05 accounting CLOSED; real ₹ prices OWNER-DEPENDENT) |
+| G2 | CLOSED (persistent tone/actions/languages, managed via Settings) |
+| Bonus pincode / native hi+ta | CLOSED |
+| Bonus voice | DEFERRED (owner approval required) |
+
+Regression gate: `checks` 52/52 · `npm test` 36/36 · `eval` 300/300 · ingestion lifecycle 7/7 ·
+browser E2E 17/17 (Vite production assets) · Neon persistence 20/20 · live TMS 6/6 · server/client
+TypeScript + Vite build PASS. Commits: `36f1106`, `f393025`, `2b56321`.
