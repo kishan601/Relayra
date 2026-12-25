@@ -63,6 +63,17 @@ export const timelineEvents = pgTable('timeline_events', {
   at: bigint('at', { mode: 'number' }).notNull(),
 }, (t) => [index('tl_conv_idx').on(t.conversationId)]);
 
+/** Persistent brand-level conversation/action configuration (G11). */
+export const brandConfigs = pgTable('brand_configs', {
+  name: text('name').primaryKey(),
+  tone: text('tone').notNull().default('polite'),
+  languages: jsonb('languages').notNull(),
+  allowedActions: jsonb('allowed_actions').notNull(),
+  enabled: boolean('enabled').notNull().default(true),
+  createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+});
+
 /** AI provider profiles (credential field is AES-256-GCM ciphertext). */
 export const aiProviderProfiles = pgTable('ai_provider_profiles', {
   id: text('id').primaryKey(),

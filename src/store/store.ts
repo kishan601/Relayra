@@ -1,5 +1,5 @@
 import type {
-  ActiveProviderSetting, Conversation, Message, Operation, OperationStatus, StoredProviderProfile, TimelineEvent,
+  ActiveProviderSetting, BrandRecord, Conversation, Message, Operation, OperationStatus, StoredProviderProfile, TimelineEvent,
 } from '../types.js';
 
 export interface ShipmentCache {
@@ -53,6 +53,8 @@ export interface Store {
   markNdrIngested(ndrId: string, awb: string): Promise<boolean>;
   addTimeline(e: TimelineEvent): Promise<TimelineEvent>;
   listTimeline(conversationId: string): Promise<TimelineEvent[]>;
+  /** Bounded, deterministically ordered timeline across all conversations of a shipment (tenant-scoped when keyHash given). */
+  getShipmentTimeline(awb: string, opts?: { tmsKeyHash?: string; limit?: number }): Promise<TimelineEvent[]>;
   upsertShipmentCache(c: ShipmentCache): Promise<void>;
   getShipmentCache(awb: string): Promise<ShipmentCache | null>;
   listShipmentCaches(): Promise<ShipmentCache[]>;
@@ -63,6 +65,11 @@ export interface Store {
   deleteProviderProfile(id: string): Promise<void>;
   getActiveProvider(): Promise<ActiveProviderSetting>;
   setActiveProvider(profileId: string | null, model: string | null): Promise<void>;
+  // Persistent brand configuration (G11)
+  listBrandConfigs(): Promise<BrandRecord[]>;
+  getBrandConfig(name: string): Promise<BrandRecord | null>;
+  upsertBrandConfig(b: BrandRecord): Promise<void>;
+  deleteBrandConfig(name: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -84,6 +91,7 @@ export class MemoryStore implements Store {
   private caches = new Map<string, ShipmentCache>();
   private providerProfiles = new Map<string, StoredProviderProfile>();
   private activeProvider: ActiveProviderSetting = { profileId: null, model: null, updatedAt: 0 };
+  private brandConfigs = new Map<string, BrandRecord>();
 
   async createConversation(c: Conversation) {
     this.conversations.set(c.id, clone(c));
@@ -173,6 +181,17 @@ export class MemoryStore implements Store {
   async listTimeline(conversationId: string) {
     return clone(this.timeline.get(conversationId) || []);
   }
+  async getShipmentTimeline(awb: string, opts: { tmsKeyHash?: string; limit?: number } = {}) {
+    const ids = new Set(
+      [...this.conversations.values()]
+        .filter((c) => c.awb === awb && (!opts.tmsKeyHash || c.tmsKeyHash === opts.tmsKeyHash))
+        .map((c) => c.id),
+    );
+    const out: TimelineEvent[] = [];
+    for (const [cid, arr] of this.timeline.entries()) if (ids.has(cid)) out.push(...arr);
+    out.sort((a, b) => a.at - b.at || a.event.localeCompare(b.event) || a.conversationId.localeCompare(b.conversationId) || a.id.localeCompare(b.id));
+    return clone(out.slice(0, opts.limit ?? 200));
+  }
   async upsertShipmentCache(c: ShipmentCache) {
     this.caches.set(c.awb, clone(c));
   }
@@ -202,5 +221,9 @@ export class MemoryStore implements Store {
   async setActiveProvider(profileId: string | null, model: string | null) {
     this.activeProvider = { profileId, model, updatedAt: Date.now() };
   }
+  async listBrandConfigs() { return [...this.brandConfigs.values()].map(clone).sort((a, b) => a.name.localeCompare(b.name)); }
+  async getBrandConfig(name: string) { const b = this.brandConfigs.get(name); return b ? clone(b) : null; }
+  async upsertBrandConfig(b: BrandRecord) { this.brandConfigs.set(b.name, clone(b)); }
+  async deleteBrandConfig(name: string) { this.brandConfigs.delete(name); }
   async close() { /* nothing */ }
 }

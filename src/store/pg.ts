@@ -34,6 +34,13 @@ export function poolConfig(databaseUrl: string, sslCa = '', connectTimeoutMs = 1
   return base;
 }
 
+function mapBrandRow(r: any): import('../types.js').BrandRecord {
+  return {
+    name: r.name, tone: r.tone, languages: r.languages, allowedActions: r.allowed_actions,
+    enabled: !!r.enabled, createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
+  };
+}
+
 function mapProviderRow(r: any): import('../types.js').StoredProviderProfile {
   return {
     id: r.id, name: r.name, type: r.type, baseUrl: r.base_url, apiKeyEnc: r.api_key_enc ?? null,
@@ -74,6 +81,10 @@ CREATE TABLE IF NOT EXISTS shipment_cache (
 CREATE TABLE IF NOT EXISTS ingested_ndr_events (
   ndr_id TEXT PRIMARY KEY, awb TEXT NOT NULL, ingested_at BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS ingested_awb_idx ON ingested_ndr_events(awb);
+CREATE TABLE IF NOT EXISTS brand_configs (
+  name TEXT PRIMARY KEY, tone TEXT NOT NULL DEFAULT 'polite', languages JSONB NOT NULL,
+  allowed_actions JSONB NOT NULL, enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS ai_provider_profiles (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, base_url TEXT NOT NULL,
   api_key_enc TEXT, model TEXT NOT NULL, fallback_model TEXT,
@@ -260,6 +271,19 @@ export class PgStore implements Store {
     const rows = await this.db.select().from(schema.timelineEvents).where(eq(schema.timelineEvents.conversationId, conversationId)).orderBy(schema.timelineEvents.at);
     return rows.map((r) => ({ id: r.id, conversationId: r.conversationId, awb: r.awb, event: r.event, detail: r.detail, at: Number(r.at) }));
   }
+  async getShipmentTimeline(awb: string, opts: { tmsKeyHash?: string; limit?: number } = {}) {
+    const limit = Math.min(Math.max(1, opts.limit ?? 200), 1000);
+    const r = await this.pool.query(
+      `SELECT t.id, t.conversation_id, t.awb, t.event, t.detail, t.at
+       FROM timeline_events t JOIN conversations c ON c.id = t.conversation_id
+       WHERE t.awb = $1 AND ($2::text IS NULL OR c.tms_key_hash = $2)
+       ORDER BY t.at ASC, t.event ASC, t.conversation_id ASC, t.id ASC LIMIT $3`,
+      [awb, opts.tmsKeyHash || null, limit],
+    );
+    return r.rows.map((x) => ({
+      id: x.id, conversationId: x.conversation_id, awb: x.awb, event: x.event, detail: x.detail, at: Number(x.at),
+    }));
+  }
   async upsertShipmentCache(c: ShipmentCache) {
     await this.db.insert(schema.shipmentCache).values({
       awb: c.awb, brand: c.brand, reasonCode: c.reasonCode, status: c.status,
@@ -309,6 +333,25 @@ export class PgStore implements Store {
        ON CONFLICT (id) DO UPDATE SET active_profile_id=$1, active_model=$2, updated_at=$3`,
       [profileId, model, Date.now()],
     );
+  }
+  async listBrandConfigs() {
+    const r = await this.pool.query('SELECT * FROM brand_configs ORDER BY name');
+    return r.rows.map(mapBrandRow);
+  }
+  async getBrandConfig(name: string) {
+    const r = await this.pool.query('SELECT * FROM brand_configs WHERE name = $1', [name]);
+    return r.rows[0] ? mapBrandRow(r.rows[0]) : null;
+  }
+  async upsertBrandConfig(b: import('../types.js').BrandRecord) {
+    await this.pool.query(
+      `INSERT INTO brand_configs (name, tone, languages, allowed_actions, enabled, created_at, updated_at)
+       VALUES ($1,$2,$3::jsonb,$4::jsonb,$5,$6,$7)
+       ON CONFLICT (name) DO UPDATE SET tone=$2, languages=$3::jsonb, allowed_actions=$4::jsonb, enabled=$5, updated_at=$7`,
+      [b.name, b.tone, JSON.stringify(b.languages), JSON.stringify(b.allowedActions), b.enabled, b.createdAt, b.updatedAt],
+    );
+  }
+  async deleteBrandConfig(name: string) {
+    await this.pool.query('DELETE FROM brand_configs WHERE name = $1', [name]);
   }
   async close() { await this.pool.end().catch(() => undefined); }
 }

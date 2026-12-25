@@ -5,6 +5,7 @@ import { MockLlmProvider, NvidiaLlmProvider, type LlmProvider } from './llm/nvid
 import { ReasoningService } from './llm/reasoning.js';
 import { ProviderRouter, RoutingLlmProvider } from './llm/router.js';
 import { ProviderService } from './llm/provider-store.js';
+import { BrandConfigService } from './services/brand-config.js';
 import { MemoryStore, type Store } from './store/store.js';
 import { PgStore } from './store/pg.js';
 import { ConversationService } from './services/conversations.js';
@@ -19,6 +20,7 @@ export interface Runtime {
   service: ConversationService;
   providers?: ProviderService;
   router?: ProviderRouter;
+  brands?: BrandConfigService;
 }
 
 export function defaultConfig(overrides: Partial<AppConfig> = {}): AppConfig {
@@ -143,10 +145,11 @@ export async function buildRuntime(config: AppConfig): Promise<Runtime> {
   } else {
     reasoning = new ReasoningService(null);
   }
+  const brands = new BrandConfigService(store);
   const service = new ConversationService(store, tms, reasoning, {
     inrPer1kInputTokens: config.inrPer1kInputTokens,
     inrPer1kOutputTokens: config.inrPer1kOutputTokens,
-  });
-  const app = createApp({ config, store, tms, service, providers, router });
-  return { app, config, store, tms, service, providers, router };
+  }, brands);
+  const app = createApp({ config, store, tms, service, providers, router, brands });
+  return { app, config, store, tms, service, providers, router, brands };
 }

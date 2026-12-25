@@ -56,8 +56,8 @@ export function sanitizeOverrides(raw: unknown): Map<string, Partial<BrandConfig
   return map;
 }
 
-const ALL: OperationType[] = ['REATTEMPT', 'ADDRESS_UPDATE', 'PAYMENT_MODE_PREPAID', 'RTO_CONFIRM', 'OPT_OUT'];
-const DEFAULT_LANGUAGES = ['en', 'hi', 'hinglish', 'ta'];
+export const DEFAULT_ACTIONS: OperationType[] = ['REATTEMPT', 'ADDRESS_UPDATE', 'PAYMENT_MODE_PREPAID', 'RTO_CONFIRM', 'OPT_OUT'];
+export const DEFAULT_LANGUAGES = ['en', 'hi', 'hinglish', 'ta'];
 
 /** Brand defaults for the pilot brands (dataset). Override via BRAND_CONFIG_JSON env (array). */
 const PILOT_BRANDS = [
@@ -79,8 +79,13 @@ function loadOverrides(): Map<string, Partial<BrandConfig>> {
 let overrides = loadOverrides();
 
 /** Test-only hook: inject brand overrides for the duration of a test (reset with null). */
+let testingOverrides: Map<string, Partial<BrandConfig>> | null = null;
 export function __setBrandOverridesForTesting(map: Map<string, Partial<BrandConfig>> | null): void {
+  testingOverrides = map;
   overrides = map ?? loadOverrides();
+}
+export function __getBrandOverridesForTesting(): Map<string, Partial<BrandConfig>> | null {
+  return testingOverrides;
 }
 
 export function brandConfig(brand: string): BrandConfig {
@@ -88,7 +93,7 @@ export function brandConfig(brand: string): BrandConfig {
     brand,
     tone: 'polite',
     languages: [...DEFAULT_LANGUAGES],
-    allowedActions: [...ALL],
+    allowedActions: [...DEFAULT_ACTIONS],
   };
   const o = overrides.get(brand);
   return {
@@ -104,10 +109,14 @@ export function listBrandConfigs(): BrandConfig[] {
   return [...names].map((b) => brandConfig(b));
 }
 
-export function actionAllowed(brand: string, type: OperationType): boolean {
+export function actionAllowedFor(config: Pick<BrandConfig, 'allowedActions'>, type: OperationType): boolean {
   // OPT_OUT is a legal right, never brand-configurable.
   if (type === 'OPT_OUT') return true;
-  return brandConfig(brand).allowedActions.includes(type);
+  return config.allowedActions.includes(type);
+}
+
+export function actionAllowed(brand: string, type: OperationType): boolean {
+  return actionAllowedFor(brandConfig(brand), type);
 }
 
 /**
