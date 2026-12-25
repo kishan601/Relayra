@@ -14,7 +14,7 @@ import type { ConversationFilter, ShipmentCache, Store } from './store.js';
  * - A Neon host without any sslmode still gets TLS (Neon requires it) rather than a silent plaintext attempt.
  */
 export function poolConfig(databaseUrl: string, sslCa = '', connectTimeoutMs = 15000): pg.PoolConfig {
-  const base: pg.PoolConfig = { connectionString: databaseUrl, connectionTimeoutMillis: connectTimeoutMs, max: 10 };
+  const base: pg.PoolConfig = { connectionString: databaseUrl, connectionTimeoutMillis: connectTimeoutMs, max: 10, idleTimeoutMillis: 120_000 };
   let hostname = '';
   let hasSslmode = false;
   try {
