@@ -77,7 +77,8 @@ export function loadConfig(): AppConfig {
     reminderAfterMinutes: num('REMINDER_AFTER_MINUTES', 30),
     pollNdrMinutes: num('POLL_NDR_MINUTES', 0),
     publicBaseUrl: (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, ''),
-    inrPer1kInputTokens: num('INR_PER_1K_INPUT_TOKENS', 0),
-    inrPer1kOutputTokens: num('INR_PER_1K_OUTPUT_TOKENS', 0),
+    // Pricing must be non-negative; invalid/negative values are treated as unconfigured, never negative cost.
+    inrPer1kInputTokens: Math.max(0, num('INR_PER_1K_INPUT_TOKENS', 0)),
+    inrPer1kOutputTokens: Math.max(0, num('INR_PER_1K_OUTPUT_TOKENS', 0)),
   };
 }

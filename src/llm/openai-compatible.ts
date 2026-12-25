@@ -164,7 +164,7 @@ export class OpenAICompatibleLlmProvider implements LlmProvider {
       let json: any = null;
       try { json = JSON.parse(text); } catch { /* ignore */ }
       if (!res.ok) {
-        const detail = json?.detail || json?.message || text.slice(0, 200);
+        const detail = maskPiiForLlm(String(json?.detail || json?.message || text.slice(0, 200)));
         const err = new Error(`HTTP ${res.status}: ${detail}`) as Error & { status?: number };
         err.status = res.status;
         throw err;

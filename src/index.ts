@@ -26,10 +26,11 @@ async function main() {
 
   // Optional polling ingestion (webhook fallback). Disabled by default; enable with
   // POLL_NDR_MINUTES>0 and TMS_API_KEY. Deduplication is shared with the webhook path.
-  if (config.pollNdrMinutes > 0 && config.tmsApiKey) {
+  const pollKey = config.tmsApiKey || (tms.kind === 'simulator' ? 'simulator' : '');
+  if (config.pollNdrMinutes > 0 && pollKey) {
     const { runPollOnce } = await import('./services/ingestion.js');
     const poll = async () => {
-      try { await runPollOnce(tms, service, config.tmsApiKey); }
+      try { await runPollOnce(tms, service, pollKey); }
       catch (e) { console.error('[relayra] poll error (will retry next interval)', e); }
     };
     const iv = setInterval(poll, config.pollNdrMinutes * 60_000);

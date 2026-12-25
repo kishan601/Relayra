@@ -177,3 +177,38 @@ Ending Git status: clean apart from this new audit file and directory.
 Regression suite after Batch 1: `npm run checks` 47/47 · `npm test` (Vitest) 36/36 · `npm run eval` 300/300 · browser E2E 16/16 (Vite production assets) · Neon persistence 20/20 · live competition TMS 6/6 · server/client TypeScript + Vite build PASS · held-out eval (deterministic 12/24, NVIDIA 18/24, combined 20/24; LM Studio unreachable).
 
 No mandatory requirement remains partially classified due to a High-severity defect; remaining PARTIAL items are Batch 2 P3 items and owner/environment blockers.
+
+---
+
+## 11. Dated final closure verification — 2026-12-22
+
+| ID | Final status | Additional evidence |
+|---|---|---|
+| G02 | **CLOSED** | strengthened `maskPiiForLlm` (segment-wise EN/HI/Hinglish/TA/CJK, apartment/landmark cues, error-detail masking); 7 edge fixtures + all prompt paths (initial/history/repair/error) captured; `checks` 49/49 |
+| G03 | **CLOSED** | env override, terminal/STOP skips, concurrent/delayed scheduler, restart safety; `checks` 49/49 |
+| G01 | **CLOSED** | 60-line file tracked, byte-identical to Git object |
+| G05 | **CLOSED (accounting) / OWNER-DEPENDENT (live prices)** | negative/invalid pricing clamped, null when unpriced, aggregation edges; `checks` 49/49 |
+| G06 | **CLOSED** | real defect in `src/index.ts` fixed (simulator polling no longer requires a key); scheduled ingestion lifecycle 7/7 via `scripts/ingestion-lifecycle-check.mjs`; prerequisites in `docs/deployment.md` |
+| G04 | **PARTIAL / BLOCKED (reopened from Closed)** | LM Studio not installed/running; held-out LM Studio evaluation not executable; prior 24-case baseline preserved; NIM spot check timed out |
+| G08 | **PARTIAL / BLOCKED (Live)** | Vite build + Vitest 36/36 + E2E 16/16 on production assets PASS; Docker engine/WSL absent; `docs/docker-verification.md` provides the procedure |
+
+Regression gate: `checks` 49/49 · `npm test` 36/36 · `eval` 300/300 · ingestion lifecycle 7/7 ·
+browser E2E 16/16 (Vite production assets) · Neon persistence 20/20 · live competition TMS 6/6 ·
+server/client TypeScript + Vite build PASS.
+
+### Updated compliance matrix (final closure)
+| Criterion | Status |
+|---|---|
+| M1 | CLOSED |
+| M2 | CLOSED |
+| M3 | PARTIAL (G04 held-out generalisation — LM Studio BLOCKED; 24-case sample limitations) |
+| M4 | PARTIAL (Batch 2 G10) |
+| M5 | PARTIAL (G08 Docker BLOCKED; Batch 2 G09) |
+| M6 | CLOSED |
+| Evaluator contract | CLOSED |
+| G1 | PARTIAL (real provider pricing owner-dependent) |
+| G2 | PARTIAL (Batch 2 G11) |
+| Bonus pincode / native hi+ta | CLOSED |
+| Bonus voice | OPEN (deferred, Batch 2 G07) |
+
+**Batch 1 verdict: COMPLETE WITH LIMITATIONS (not FULLY CLOSED).** All actionable engineering defects are fixed and verified. Two conditions remain BLOCKED on external infrastructure/pricing (G04 LM Studio run, G08 Docker build) and one is OWNER-DEPENDENT (G05 actual rates). Batch 2 is not started pending review.

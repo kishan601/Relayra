@@ -746,34 +746,81 @@ async function main() {
     assert.equal(maskPiiForLlm(raw).includes('x@y.com'), false);
     assert.equal(maskPiiForLlm(raw).includes('560038'), true); // pincode retained
 
-    // Inspect the actual outgoing prompt body of a real OpenAI-compatible adapter call.
+    // Edge cases across languages/scripts, partial addresses and unusual formatting.
+    const leaks = [
+      ['en apartment name', 'Shanti Apartments'],
+      ['ta address', 'தாமரை நகர்'],
+      ['ta landmark', 'அஞ்சல் நிலையம்'],
+      ['hinglish gali', 'gali number 12'],
+      ['en landmark cue', 'opposite City Mall'],
+      ['mixed script house no', '小品 42'],
+      ['en partial', '221B Baker Street'],
+    ];
+    const edgeTexts = [
+      'Flat 302, Shanti Apartments, Sector 21, near SBI ATM, pincode 560038',
+      'புதிய முகவரி 15, தாமரை நகர், அஞ்சல் நிலையம் அருகில், பின்கோடு 600034',
+      'gali number 12, chowk ke paas, pin 226010',
+      'H.No 8/2, Street 4, Ashok Nagar, opposite City Mall',
+      '小品 42, Lotus Residency, 3rd Main',
+      'The address is 221B Baker Street, near Regent Park, 110001',
+    ];
+    for (const [name, secret] of leaks) {
+      assert.ok(edgeTexts.some((t) => t.includes(secret)), `test fixture missing ${name}`);
+      for (const t of edgeTexts.filter((x) => x.includes(secret))) {
+        assert.equal(maskPiiForLlm(t).includes(secret), false, `${name} leaked`);
+      }
+    }
+    assert.equal(maskPiiForLlm('நாளை காலை வாருங்கள்'), 'நாளை காலை வாருங்கள்');
+    assert.equal(maskPiiForLlm('कल शाम को भेज दीजिए'), 'कल शाम को भेज दीजिए');
+
+    // Inspect every outgoing prompt body (initial + repair) of a real adapter call,
+    // including conversation history and a provider error trace.
     const realFetch = globalThis.fetch;
-    let sentBody = '';
+    const bodies: string[] = [];
+    let mode: 'ok' | 'repair' | 'error' = 'ok';
     globalThis.fetch = (async (_u: any, init: any) => {
-      sentBody = String(init.body);
+      bodies.push(String(init.body));
+      if (mode === 'error') return new Response(JSON.stringify({ detail: `bad request for ${addrText} near ${lmText}` }), { status: 400 });
+      if (mode === 'repair' && bodies.length === 1) return new Response(JSON.stringify({ model: 'stub-model', choices: [{ message: { content: 'not json' } }] }), { status: 200 });
       return new Response(JSON.stringify({
         model: 'stub-model',
         choices: [{ message: { content: JSON.stringify({ intent: 'ADDRESS_CORRECTION_REQUESTED', language: 'en', confidence: 0.7 }) } }],
       }), { status: 200 });
     }) as any;
     try {
-      const svc = new ReasoningService(new OpenAICompatibleLlmProvider({
+      const provider = new OpenAICompatibleLlmProvider({
         baseUrl: 'http://stub.local/v1', model: 'stub-model', timeoutMs: 1000, requiresApiKey: false,
-      }), { alwaysCallLlm: true });
+      });
+      const svc = new ReasoningService(provider, { alwaysCallLlm: true });
       const out = await svc.interpret({ text: raw, history: [{ role: 'agent', text: `Send to ${addrText} near ${lmText}` }], context: { language: 'en' } });
-      assert.equal(sentBody.includes(addrText), false, 'line1 leaked into prompt');
-      assert.equal(sentBody.includes(lmText), false, 'landmark leaked into prompt');
-      assert.equal(sentBody.includes('9876543210'), false, 'phone leaked into prompt');
-      assert.equal(sentBody.includes('x@y.com'), false, 'email leaked into prompt');
-      assert.equal(sentBody.includes('"address"'), false, 'raw address object leaked into context');
-      assert.equal(sentBody.includes('hasAddress'), true);
+      for (const b of bodies) {
+        assert.equal(b.includes(addrText), false, 'line1 leaked into prompt');
+        assert.equal(b.includes(lmText), false, 'landmark leaked into prompt');
+        assert.equal(b.includes('9876543210'), false, 'phone leaked into prompt');
+        assert.equal(b.includes('x@y.com'), false, 'email leaked into prompt');
+        assert.equal(b.includes('"address"'), false, 'raw address object leaked into context');
+        assert.equal(b.includes('hasAddress'), true);
+      }
       assert.equal(out.address?.line1, addrText); // structured extraction preserved locally
       assert.equal(out.address?.landmark, lmText);
       assert.equal(out.address?.pincode, '560038');
+
+      // repair path (2 prompt bodies)
+      bodies.length = 0; mode = 'repair';
+      await provider.interpret({ message: raw, history: [{ role: 'agent', text: `Send to ${addrText} near ${lmText}` }], context: { language: 'en' } });
+      assert.equal(bodies.length, 2);
+      for (const b of bodies) assert.equal(b.includes(addrText), false, 'repair prompt leaked');
+
+      // error trace path: provider echoes PII in error detail -> must not log it unmasked
+      mode = 'error';
+      let errText = '';
+      try { await (provider as any).chatOnce('stub-model', [{ role: 'user', content: 'x' }]); }
+      catch (e) { errText = (e as Error).message; }
+      assert.equal(errText.includes(addrText), false, 'error message leaked PII');
     } finally {
       globalThis.fetch = realFetch;
     }
-    ok('G02: outgoing LLM prompts contain no address/phone/email; structured extraction preserved');
+    ok('G02: all prompt paths (initial/history/repair/errors) masked across languages; extraction preserved');
   }
 
   // BUG-001-G03: reminder timing (30-min default), one reminder, handoff, recovery.
@@ -804,6 +851,49 @@ async function main() {
       assert.equal(r.sent + r.handedOff, 0, 'idempotent once handed off');
     } finally { await rt4.store.close(); }
     ok('G03: 30-min reminder, exactly one, handoff at 60 min, no duplicates');
+  }
+
+  // BUG-001-G03 extra: env override, terminal/STOP skips, concurrent scheduler, restart persistence.
+  {
+    const { runReminderTick } = await import('../src/services/reminders.js');
+    const { loadConfig } = await import('../src/config.js');
+    assert.equal(loadConfig().reminderAfterMinutes, 30);
+    process.env.REMINDER_AFTER_MINUTES = '45';
+    try { assert.equal(loadConfig().reminderAfterMinutes, 45); }
+    finally { delete process.env.REMINDER_AFTER_MINUTES; }
+    const rt3b = await buildRuntime(defaultConfig());
+    try {
+      const sim3b = rt3b.tms as SimulatorTmsProvider;
+      const MIN = 30 * 60_000;
+      // no reminder after STOP or terminal resolution
+      const nStop = await sim3b.createSandboxNdr('simulator', { reason_code: 'CUSTOMER_NOT_REACHABLE' });
+      const sStop = await request(rt3b.app).post('/api/eval/conversations').send({ awb: nStop.awb, tms_api_key: 'simulator' });
+      await request(rt3b.app).post(`/api/eval/conversations/${sStop.body.conversation_id}/messages`).send({ text: 'STOP' });
+      const nDone = await sim3b.createSandboxNdr('simulator', { reason_code: 'CUSTOMER_NOT_REACHABLE' });
+      const sDone = await request(rt3b.app).post('/api/eval/conversations').send({ awb: nDone.awb, tms_api_key: 'simulator' });
+      await request(rt3b.app).post(`/api/conversations/${sDone.body.conversation_id}/resolve`).send({ operator: 'op' });
+      // eligible conversation: concurrent scheduler ticks must send exactly one reminder
+      const nOk = await sim3b.createSandboxNdr('simulator', { reason_code: 'CUSTOMER_NOT_REACHABLE' });
+      const sOk = await request(rt3b.app).post('/api/eval/conversations').send({ awb: nOk.awb, tms_api_key: 'simulator' });
+      const conv = await rt3b.store.getConversation(sOk.body.conversation_id);
+      const [a, b] = await Promise.all([
+        runReminderTick(rt3b.store, rt3b.service, MIN, conv!.createdAt + MIN),
+        runReminderTick(rt3b.store, rt3b.service, MIN, conv!.createdAt + MIN),
+      ]);
+      assert.equal(a.sent + b.sent, 1, 'concurrent scheduler sent exactly one reminder');
+      // delayed scheduler (tick much later) still sends exactly one, never a second
+      const late = await runReminderTick(rt3b.store, rt3b.service, MIN, conv!.createdAt + 10 * MIN);
+      assert.equal(late.sent, 0);
+      // simulate restart: re-run the tick over the same persisted state
+      const afterRestart = await runReminderTick(rt3b.store, rt3b.service, MIN, conv!.createdAt + 2 * MIN);
+      assert.equal(afterRestart.sent, 0, 'reminderSent flag prevents duplicates after restart');
+      const msgs = await rt3b.store.listMessages(sOk.body.conversation_id);
+      assert.equal(msgs.filter((m) => (m.meta as any)?.kind === 'reminder').length, 1);
+      const states = await rt3b.store.listConversations({});
+      assert.equal(states.find((c) => c.id === sStop.body.conversation_id)?.state, 'OPTED_OUT');
+      assert.equal(states.find((c) => c.id === sDone.body.conversation_id)?.state, 'RESOLVED');
+    } finally { await rt3b.store.close(); }
+    ok('G03: env override, STOP/terminal skips, concurrent & delayed scheduler, restart safety');
   }
 
   // BUG-001-G05: token accounting, configurable pricing, cost per rescue, avoided RTO,
@@ -850,6 +940,31 @@ async function main() {
       await rt5.store.close();
     }
     ok('G05: token accounting, INR cost/rescue, avoided RTO, net savings');
+  }
+
+  // BUG-001-G05 extra: invalid/zero/negative pricing never becomes ₹0 or negative.
+  {
+    const { loadConfig } = await import('../src/config.js');
+    const savedI = process.env.INR_PER_1K_INPUT_TOKENS, savedO = process.env.INR_PER_1K_OUTPUT_TOKENS;
+    try {
+      process.env.INR_PER_1K_INPUT_TOKENS = '-5'; process.env.INR_PER_1K_OUTPUT_TOKENS = '1.5';
+      assert.equal(loadConfig().inrPer1kInputTokens, 0);
+      assert.equal(loadConfig().inrPer1kOutputTokens, 1.5);
+      process.env.INR_PER_1K_INPUT_TOKENS = 'not-a-number'; process.env.INR_PER_1K_OUTPUT_TOKENS = '0';
+      assert.equal(loadConfig().inrPer1kInputTokens, 0);
+      assert.equal(loadConfig().inrPer1kOutputTokens, 0);
+    } finally {
+      if (savedI === undefined) delete process.env.INR_PER_1K_INPUT_TOKENS; else process.env.INR_PER_1K_INPUT_TOKENS = savedI;
+      if (savedO === undefined) delete process.env.INR_PER_1K_OUTPUT_TOKENS; else process.env.INR_PER_1K_OUTPUT_TOKENS = savedO;
+    }
+    // aggregation across multiple rescued shipments
+    const rt5b = await buildRuntime(defaultConfig({ inrPer1kInputTokens: 1, inrPer1kOutputTokens: 1 }));
+    try {
+      const m0 = await request(rt5b.app).get('/api/metrics');
+      assert.equal(m0.body.estimatedLlmCostInr, 0); // zero tokens, pricing configured -> 0.00
+      assert.equal(m0.body.costPerRescuedShipmentInr, null); // no rescues yet
+    } finally { await rt5b.store.close(); }
+    ok('G05: invalid/negative pricing clamped; zero-token and no-rescue edges handled');
   }
 
   // BUG-001-G06: polling/webhook prerequisites, dedup and transient failure recovery.

@@ -18,6 +18,9 @@ export function maskPii(text: string): string {
  * (using both lexical patterns and exact spans identified by the local parser).
  * Pincodes (6 digits) and non-identifying intent/date/slot words are preserved.
  */
+const SAFE_TOKEN = /\b(?:tomorrow|today|day after|parso|kal|aaj|morning|afternoon|evening|subah|shaam|dopahar|disconnect|cash|online|upi|prepaid|pay|link|order|delivery|refund|discount|cancel|return|stop|unsubscribe|yes|no|okay|ok|please|sorry|non delivery|ndr|insert|wrong|galat|नहीं|चाहिए|कल|परसों|सुबह|दोपहर|शाम|ऑनलाइन|रिफ़ंड|छूट|வேண்டாம்|நாளை|காலை|மதியம்|மாலை|ஆன்லைன்|ரத்து|இல்லை|seva|bhaiya)\b/i;
+const ADDRESS_CUE = /\b(?:flat|house|h\.?no|plot|apartment|apartments|building|door|floor|sector|street|road|lane|cross|main|colony|nagar|extension|layout|block|residency|heights|tower|gali|mohalla|chowk|opposite|near|beside|behind|landmark|pincode|pin|addr(?:ess)?)\b|(?:के पास|क पास|पास में|मकान|फ्लैट|पता|नगर|कॉलोनी|गली|चौक|அருகில்|அடுத்து|நகர்|முகவரி|இல்லம்|பின்கோடு)/i;
+
 export function maskPiiForLlm(text: string, extracted?: { line1?: string; landmark?: string }): string {
   let out = maskPii(text);
   const strip = (tag: string, span?: string) => {
@@ -30,17 +33,27 @@ export function maskPiiForLlm(text: string, extracted?: { line1?: string; landma
   strip('[address]', extracted?.line1);
   strip('[landmark]', extracted?.landmark);
 
-  // Lexical address / landmark clauses in EN / HI / Hinglish / TA.
-  out = out
-    .replace(/\b(?:landmark\s*:?|near)\s+[^,;\n]+/gi, '[landmark]')
-    .replace(/\b(?:flat|house|plot|apartment|building|door|sector|street|road|lane|cross|colony|nagar|extension|layout|block)\b[^,;\n]*/gi, '[address]')
-    .replace(/(?:के पास|क पास|अरुगில்|அருகில்)\s*[^,;\n]+/gi, '[landmark]')
-    .replace(/[^,;\n]*\b(?:मकान|फ्लैट|पता|இல்லம்|முகவரி)\b[^,;\n]*/gi, '[address]');
-  // Any remaining clause with both letters and a house/building number is address-like.
-  out = out.replace(/[^,;\n]*\b\d+[a-z]?\b[^,;\n]*[a-z]{4,}[^,;\n]*/gi, (m) =>
-    (/\b\d{6}\b/.test(m) || /\b(?:tomorrow|today|day after|parso|kal|morning|afternoon|evening|subah|shaam|dopahar|नाट|நாளை)\b/i.test(m))
-      ? m : '[address]');
-  return out;
+  // Segment-wise redaction across comma/semicolon/newline clauses. Any clause that
+  // carries an address/landmark cue or a house-number-like token is redacted unless
+  // it is clearly a non-identifying intent/date/slot/pincode clause.
+  return out.split(/(?<=[,;\n])/).map((seg) => {
+    const t = seg.trim();
+    if (!t) return seg;
+    const hasPinOnly = /^\D{0,20}?\b\d{6}\b\D{0,10}$/.test(t);
+    if (hasPinOnly) return seg;
+    const houseNo = /\b\d+[a-z]?(?:\/\d+)?\b/i.test(t) && /[a-z\u0900-\u097F\u0B80-\u0BFF\u4e00-\u9fff]{3,}/i.test(t);
+    const landmarkCue = /\b(?:near|opposite|beside|behind|landmark)\b|(?:के पास|क पास|पास में|அருகில்|அடுத்து)/i.test(t);
+    if (SAFE_TOKEN.test(t) && !ADDRESS_CUE.test(t) && !houseNo) return seg;
+    const cjkHouseNo = /\d/.test(t) && /[\u3400-\u9fff\u0B80-\u0BFF\u0900-\u097F]/.test(t);
+    if (ADDRESS_CUE.test(t) || houseNo || /\d+[a-z]/i.test(t) || landmarkCue || cjkHouseNo) {
+      return seg.replace(t, landmarkCue && !ADDRESS_CUE.test(t) ? '[landmark]' : '[address]');
+    }
+    // Clause with 2+ capitalised proper nouns and no safe keyword is address-like.
+    if ((t.match(/\b[A-Z][a-z]{2,}\b/g) || []).length >= 2 && !SAFE_TOKEN.test(t)) {
+      return seg.replace(t, '[address]');
+    }
+    return seg;
+  }).join('');
 }
 
 export function firstName(name?: string): string {

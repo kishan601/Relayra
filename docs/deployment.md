@@ -55,6 +55,16 @@ UIs/APIs: `/` ops console + customer chat (`/?chat=<conversationId>`), `/api/eva
 - `ALLOW_MEMORY_STORE` unset/false. Without a database the process refuses to start in production.
 - `OPS_API_TOKEN` set if the ops console is exposed publicly (evaluator endpoints stay open).
 - `PUBLIC_BASE_URL` set if webhook registration is wanted.
+- **Automatic NDR ingestion (production prerequisites):** by default `POLL_NDR_MINUTES=0`,
+  so no background ingestion runs (only the evaluator endpoints and manual
+  `POST /api/admin/poll`). To enable scheduled polling set `POLL_NDR_MINUTES` > 0
+  (e.g. `1`) **and** `TMS_API_KEY` (a valid competition tenant key). To enable
+  webhooks set `TMS_API_KEY` **and** `PUBLIC_BASE_URL` (an HTTPS URL reachable by
+  the TMS); webhook registration is best-effort, so keep polling enabled as the
+  fallback. Both paths share durable `ingested_ndr_events` deduplication.
+  Poll errors are logged (`[relayra] poll error (will retry next interval)`) and
+  retried on the next interval; on restart, missed events are recovered on the
+  next poll. Verify with `node scripts/ingestion-lifecycle-check.mjs`.
 - Put the app behind an HTTPS terminator.
 
 ## Shutdown and recovery
