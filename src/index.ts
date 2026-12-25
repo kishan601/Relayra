@@ -39,7 +39,15 @@ async function main() {
   }
 
   const server = app.listen(config.port, () => {
-    console.log(`[relayra] listening on :${config.port} store=${store.kind} tms=${tms.kind} llm=${config.llmProvider} model=${config.nvidiaModel}`);
+    // Report the ACTUAL bound port (correct even when PORT=0), never a guessed/default one.
+    const addr = server.address();
+    const actualPort = typeof addr === 'object' && addr ? addr.port : config.port;
+    const environment = process.env.NODE_ENV || 'development';
+    console.log('Relayra server ready');
+    console.log(`Environment: ${environment}`);
+    console.log(`Store: ${store.kind}`);
+    console.log(`Listening: http://localhost:${actualPort}`);
+    console.log(`[relayra] tms=${tms.kind} llm=${config.llmProvider} model=${config.nvidiaModel} (requested port ${config.port})`);
   });
 
   // Graceful shutdown: stop accepting requests, then release DB connections.
