@@ -1,8 +1,12 @@
-﻿# BUG-001-G04 — Held-Out Language Generalisation (PARTIAL / BLOCKED LM Studio)
+﻿# BUG-001-G04 — Held-Out Language Generalisation (DEFERRED / OWNER APPROVAL REQUIRED)
 
 Original baseline preserved: `data/heldout_conversations.jsonl` (24 unseen phrasings),
 `scripts/heldout-eval.ts`, `docs/heldout-eval-results.md` (deterministic 12/24, NVIDIA NIM 18/24,
 combined runtime 20/24, LM Studio NOT VERIFIED).
+
+> **Superseded By:** See `BUG-LIMITATIONS-register.md` section Limitation C for consolidated status classification.
+>
+> **Status:** DEFERRED pending owner action (launch LM Studio with lightweight model).
 
 ## Dated addendum — 2026-12-22 (Final Closure Verification)
 Re-checked LM Studio availability: port 1234 closed, no LM Studio process or executable installed

@@ -3,6 +3,10 @@
 Starting HEAD: `ec0c39e` · Working tree: clean before this addendum · Scope: audit + classification only
 (no application behaviour changed).
 
+> **Superseded By:** See `BUG-LIMITATIONS-register.md` for consolidated limitation classification across Batch 2 scope.
+>
+> **Note:** This addendum provides individual closure statuses for G04/G07. See Limitations Register for unified view.
+
 ## A. Verification results
 
 ### G11 — Migration numbering & database history

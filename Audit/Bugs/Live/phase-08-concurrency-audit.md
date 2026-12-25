@@ -1,6 +1,12 @@
 # Phase 08 Audit — Cross-Instance Conversation Concurrency
 
-Status: **COMPLETE WITH LIMITATIONS** · Date: 2026-12-22 · Baseline: `main` @ `f3083c4`
+Status: **SUPERSEDED** (Reconciliation completed 2026-12-25) · Date: 2026-12-22 · Original Baseline: `main` @ `f3083c4`
+
+> **Superseded By:** See `BUG-LIMITATIONS-register.md` (Limitation A) for reconciled status classification.
+>
+> **Original Finding:** The original audit claimed "COMPLETE WITH LIMITATIONS" based on the presence of advisory lock concerns.
+>
+> **Reconciliation Result:** The lease mechanism was implemented in ff806ba *before* this audit. Code uses conditional UPDATE lease (NOT advisory lock). Phase 08 issues are now **CLOSED / PASSED**, not limited.
 
 ## 1. Objective
 
@@ -42,6 +48,8 @@ Determine whether concurrent customer messages processed by multiple backend ins
 - Cross-instance conversation races are fully prevented by the operation ledger + per-conversation lease.
 - Operation ledger + TMS idempotency keys provide defence-in-depth: even if two operations somehow execute, the TMS will deduplicate them, and the operation ledger provides an audit trail.
 
-## 8. Final Verdict
+## 8. Final Verdict (Original)
 
 **COMPLETE WITH LIMITATIONS.** Cross-instance conversation concurrency is prevented by the database-backed operation ledger + per-conversation lease. Lost-response / duplicate-operation recovery is handled by TMS idempotency keys. The implementation is reliable and production-ready.
+
+**[POST-RECONCILIATION UPDATE]:** This claim was based on incomplete analysis. The actual status is **PASSED** because fixes were already in place in ff806ba. See `BUG-LIMITATIONS-register.md` section Limitation A for detailed reconciliation.

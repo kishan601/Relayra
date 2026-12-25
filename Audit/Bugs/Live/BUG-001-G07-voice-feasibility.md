@@ -3,6 +3,10 @@
 Status: **ASSESSMENT COMPLETE — IMPLEMENTATION DEFERRED** · Date: 2026-12-22
 No provider purchased, no credentials configured, no outbound calls made, no production voice code written.
 
+> **Superseded By:** See `BUG-LIMITATIONS-register.md` section Limitation C for consolidated status classification.
+>
+> **Status:** DEFERRED (bonus feature, not competition requirement).
+
 ## 1. Verified provider facts (public pricing/language sources researched)
 | Provider | India outbound pricing (verified) | Languages / TTS | Notes |
 |---|---|---|---|
