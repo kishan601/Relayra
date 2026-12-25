@@ -242,3 +242,26 @@ server/client TypeScript + Vite build PASS.
 Regression gate: `checks` 52/52 · `npm test` 36/36 · `eval` 300/300 · ingestion lifecycle 7/7 ·
 browser E2E 17/17 (Vite production assets) · Neon persistence 20/20 · live TMS 6/6 · server/client
 TypeScript + Vite build PASS. Commits: `36f1106`, `f393025`, `2b56321`.
+
+---
+
+## 13. Batch 2 closure addendum — 2026-12-22 (authoritative; see `BUG-001-batch2-closure-addendum.md`)
+
+- **G11 migration numbering:** no conflict. Exactly one `0003` exists (`drizzle/0003_spicy_living_lightning.sql`,
+  `CREATE TABLE IF NOT EXISTS` ×3), journal 0000–0003 sequential, applied to Neon (journal = 4). Chronology:
+  P14-A created provider tables at runtime (no migration file yet, despite forward references to "0003");
+  Batch 2 generation declared them plus `brand_configs` as 0003. Historical migration files were not rewritten.
+- **G11 isolation:** brand names are global (PK `name`); tenants are TMS-key hashes on conversations.
+  G2's per-brand requirement is satisfied application-wide; no tenant-specific brand storage exists or is
+  required by v1.1. Limitation documented. **G11 CLOSED.**
+- **G08 (owner decision):** competition production verification **CLOSED** (Vite build + compiled server +
+  E2E 17/17); Docker is OPTIONAL and not a competition blocker.
+- **M5:** reassessed per capability (list/filters/view/takeover/metrics) against browser evidence → **CLOSED**.
+- **G04:** LM Studio held-out evaluation **DEFERRED** (service unavailable); baseline preserved unchanged.
+- **G05:** accounting implementation **CLOSED**; actual provider pricing **OWNER-DEPENDENT**.
+- **G10:** shipment timeline **CLOSED**; final-delivery outcome limitation (TMS sandbox) preserved.
+
+Updated matrix: M1, M2, M4, M5, M6, evaluator contract, G2, bonus pincode/hi+ta = CLOSED ·
+M3 = PARTIAL (G04 deferred) · G1 = PARTIAL (live pricing owner-dependent) · voice = DEFERRED.
+
+**Batch 2 verdict: CLOSED WITH LIMITATIONS.** Batch 3 is not started.

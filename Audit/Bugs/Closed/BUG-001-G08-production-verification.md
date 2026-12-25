@@ -13,3 +13,10 @@ the compiled Node server (SPA `/`, hashed `/assets/*`, `/api/*`, health, Neon st
 Docker engine, Podman and WSL distributions are still absent; no Docker Desktop installation found.
 **Docker image build and container runtime remain BLOCKED.** Reproducible verification procedure
 documented in `docs/docker-verification.md`. **Status: PARTIAL / BLOCKED.**
+
+## Dated closure note — 2026-12-22 (Batch 2 Closure Addendum)
+Per owner decision, Docker is not a competition requirement. Competition production verification
+(Vite production build, compiled-server asset serving, SPA/API routing, browser E2E 17/17, Vitest 36/36)
+is verified and this record is closed for competition purposes. Docker image/runtime verification is
+optional, was not executed (no Docker engine on this host), and is tracked separately via
+`docs/docker-verification.md`. See `Audit/Bugs/Live/BUG-001-batch2-closure-addendum.md` §A/G08.
