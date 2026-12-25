@@ -148,6 +148,17 @@ export interface Operation {
   updatedAt: number;
 }
 
+/** Persisted brand-level configuration record (G11). */
+export interface BrandRecord {
+  name: string;
+  tone: 'polite' | 'friendly' | 'formal';
+  languages: string[];
+  allowedActions: OperationType[];
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 /** Persisted AI provider profile (credential field holds AES-256-GCM ciphertext). */
 export interface StoredProviderProfile {
   id: string;

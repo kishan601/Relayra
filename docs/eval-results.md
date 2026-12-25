@@ -1,6 +1,6 @@
 # Evaluation Results — Relayra (300 pilot conversations)
 
-Generated 2026-12-25T07:22:01.414Z against the TMS simulator with deterministic reasoning (no external model calls; offline regression suite). The same harness can run against the live competition TMS with a bounded subset (rate limit 30/min).
+Generated 2026-12-25T08:22:12.745Z against the TMS simulator with deterministic reasoning (no external model calls; offline regression suite). The same harness can run against the live competition TMS with a bounded subset (rate limit 30/min).
 
 **Overall: 300/300 (100%) correct business outcomes.**
 
