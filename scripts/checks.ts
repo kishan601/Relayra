@@ -995,6 +995,103 @@ async function main() {
     ok('G06: polling dedup, transient failure recovery, opt-in defaults unchanged');
   }
 
+  // Batch 2 / G09: metrics dictionary, shipment-level dedupe, date filters, unknown outcomes.
+  {
+    const m = await request(app).get('/api/metrics');
+    assert.equal(m.status, 200);
+    assert.ok(m.body.definitions && m.body.shipmentLevel && m.body.shipmentLevel.outcomes);
+    assert.equal((await request(app).get('/api/metrics?from=bad')).status, 400);
+    const future = await request(app).get(`/api/metrics?from=${Date.now() + 60000}`);
+    assert.equal(future.body.customersContacted, 0);
+    assert.equal(future.body.shipmentLevel.totalShipments, 0);
+
+    // two conversations for the same tenant+AWB must not inflate shipment-level counts
+    const rt9 = await buildRuntime(defaultConfig());
+    try {
+      const sim9 = rt9.tms as SimulatorTmsProvider;
+      const ndr = await sim9.createSandboxNdr('simulator', { reason_code: 'CUSTOMER_NOT_REACHABLE' });
+      const s1 = await request(rt9.app).post('/api/eval/conversations').send({ awb: ndr.awb, tms_api_key: 'simulator' });
+      await request(rt9.app).post(`/api/conversations/${s1.body.conversation_id}/resolve`).send({ operator: 'op' });
+      // second logical NDR for the SAME AWB after closure -> a second conversation
+      await rt9.service.startFromNdrEvent({ ...ndr, ndr_id: 'NDR-SECOND-FOR-SAME-AWB' }, 'simulator');
+      const mm = await request(rt9.app).get('/api/metrics');
+      assert.equal(mm.body.customersContacted, 2);
+      assert.equal(mm.body.shipmentLevel.totalShipments, 1, 'shipment-level count deduped');
+      assert.equal(mm.body.shipmentLevel.outcomes.open, 1);
+    } finally { await rt9.store.close(); }
+    ok('G09: metrics definitions, date filter, shipment-level dedupe, unknown outcome visibility');
+  }
+
+  // Batch 2 / G10: shipment-wide timeline across multiple conversations, tenant scoping, bounded.
+  {
+    const rt10 = await buildRuntime(defaultConfig());
+    try {
+      const sim10 = rt10.tms as SimulatorTmsProvider;
+      const ndr = await sim10.createSandboxNdr('simulator', { reason_code: 'CUSTOMER_NOT_REACHABLE' });
+      const a = await request(rt10.app).post('/api/eval/conversations').send({ awb: ndr.awb, tms_api_key: 'simulator' });
+      await request(rt10.app).post(`/api/conversations/${a.body.conversation_id}/resolve`).send({ operator: 'op' });
+      await rt10.service.startFromNdrEvent({ ...ndr, ndr_id: 'NDR-TL-2' }, 'simulator');
+      const tl = await request(rt10.app).get(`/api/shipments/${ndr.awb}/timeline`).set('x-ops-token', 'unused-in-memory').expect(200);
+      assert.equal(tl.body.awb, ndr.awb);
+      const convIds = new Set(tl.body.events.map((e: any) => e.conversationId));
+      assert.ok(convIds.size >= 2, 'events from multiple conversations aggregated');
+      assert.equal(tl.body.events.filter((e: any) => e.event === 'CONVERSATION_OPENED').length, 2);
+      for (let i = 1; i < tl.body.events.length; i++) {
+        const p = tl.body.events[i - 1], c = tl.body.events[i];
+        assert.ok(p.at <= c.at, 'deterministic timestamp ordering');
+      }
+      const limited = await request(rt10.app).get(`/api/shipments/${ndr.awb}/timeline?limit=2`).expect(200);
+      assert.equal(limited.body.events.length, 2);
+      assert.equal((await request(rt10.app).get(`/api/shipments/${ndr.awb}/timeline?limit=bad`)).status, 400);
+      // tenant scoping: a different key hash yields no events
+      const scoped = await rt10.store.getShipmentTimeline(ndr.awb, { tmsKeyHash: 'other-tenant' });
+      assert.equal(scoped.length, 0);
+    } finally { await rt10.store.close(); }
+    ok('G10: shipment-wide timeline aggregates across conversations, bounded, tenant-scoped');
+  }
+
+  // Batch 2 / G11: persistent brand configuration, validation, no-restart propagation.
+  {
+    // fail closed without ops token
+    assert.equal((await request(app).get('/api/admin/brands')).status, 503);
+    const rt11 = await buildRuntime(defaultConfig({ opsApiToken: 'b2-ops' }));
+    try {
+      const T = { 'x-ops-token': 'b2-ops' };
+      assert.equal((await request(rt11.app).get('/api/admin/brands')).status, 401);
+      const created = await request(rt11.app).post('/api/admin/brands').set(T).send({
+        name: 'G11Brand', tone: 'formal', languages: ['en'], allowedActions: ['REATTEMPT', 'OPT_OUT'],
+      });
+      assert.equal(created.status, 201, JSON.stringify(created.body));
+      assert.equal((await request(rt11.app).post('/api/admin/brands').set(T).send({
+        name: 'G11Brand', tone: 'polite', languages: ['en'], allowedActions: ['OPT_OUT'],
+      })).status, 409);
+      assert.equal((await request(rt11.app).post('/api/admin/brands').set(T).send({
+        name: 'Bad', tone: 'shouty', languages: ['en'], allowedActions: ['OPT_OUT'],
+      })).status, 400);
+      // no-restart propagation: the next conversation uses the new brand config
+      const ndr = await (rt11.tms as SimulatorTmsProvider).createSandboxNdr('simulator', { reason_code: 'CUSTOMER_NOT_REACHABLE', language: 'ta' });
+      const ingested = await rt11.service.startFromNdrEvent({ ...ndr, brand: 'G11Brand' }, 'simulator');
+      const cid = ingested.conversation.id;
+      const d = await request(rt11.app).get(`/api/conversations/${cid}`).set(T);
+      assert.equal(d.body.conversation.language, 'en', 'language restriction applied without restart');
+      const m = await request(rt11.app).post(`/api/eval/conversations/${cid}/messages`).send({ text: 'kal subah theek hai' });
+      assert.match(m.body.messages.map((x: any) => x.text).join(' '), /Kindly confirm|Kripya confirm/, 'formal tone applied without restart');
+      await request(rt11.app).post(`/api/eval/conversations/${cid}/messages`).send({ text: 'Yes, correct' });
+      assert.ok((rt11.tms as SimulatorTmsProvider).shipmentSnapshot(ndr.awb)?.next_attempt, 'allowed REATTEMPT executed');
+      // disable brand -> only OPT_OUT remains allowed
+      await request(rt11.app).post('/api/admin/brands/G11Brand/enable').set(T).send({ enabled: false });
+      const eff = await rt11.brands!.get('G11Brand');
+      assert.deepEqual(eff.allowedActions, ['OPT_OUT']);
+      // persistence across a new service instance over the same store
+      const s2 = new (await import('../src/services/brand-config.js')).BrandConfigService(rt11.store);
+      const persisted = await s2.list();
+      assert.equal(persisted.find((b) => b.name === 'G11Brand')?.tone, 'formal');
+      assert.equal(persisted.find((b) => b.name === 'G11Brand')?.enabled, false);
+      assert.deepEqual((await s2.get('G11Brand')).allowedActions, ['OPT_OUT']); // disabled brand = safe default
+    } finally { await rt11.store.close(); }
+    ok('G11: persistent brand CRUD, strict validation, live no-restart propagation, disabled-safe');
+  }
+
   console.log(`\nAll ${passed} checks passed.`);
   await rt.store.close();
 }

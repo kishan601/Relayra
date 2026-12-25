@@ -12,6 +12,8 @@ import { listBrandConfigs } from './config/brands.js';
 import type { ProviderService } from './llm/provider-store.js';
 import { ProviderError } from './llm/provider-store.js';
 import type { ProviderRouter } from './llm/router.js';
+import type { BrandConfigService } from './services/brand-config.js';
+import { BrandConfigError } from './services/brand-config.js';
 import type { Conversation } from './types.js';
 
 function publicConversation(c: Conversation, cache?: { status: string; paymentMode: string } | null) {
@@ -27,9 +29,9 @@ function publicConversation(c: Conversation, cache?: { status: string; paymentMo
 
 export function createApp(deps: {
   config: AppConfig; store: Store; tms: TmsProvider; service: ConversationService;
-  providers?: ProviderService; router?: ProviderRouter;
+  providers?: ProviderService; router?: ProviderRouter; brands?: BrandConfigService;
 }) {
-  const { config, store, tms, service, providers, router } = deps;
+  const { config, store, tms, service, providers, router, brands } = deps;
   const app = express();
   // CORS: allow-list when CORS_ORIGIN is set (production), otherwise open (pilot default).
   app.use(cors(config.corsOrigin ? { origin: config.corsOrigin.split(',').map((s) => s.trim()) } : undefined));
@@ -58,6 +60,7 @@ export function createApp(deps: {
       if (status === 422) return res.status(422).json({ error: err.message });
       return res.status(502).json({ error: 'TMS unavailable', detail: err.message });
     }
+    if (err instanceof BrandConfigError) return res.status(err.status).json({ error: err.message });
     if (err instanceof z.ZodError) return res.status(400).json({ error: 'Validation failed', details: err.issues });
     // Errors that carry an HTTP status (e.g. ProviderError) map directly.
     if (typeof anyErr?.status === 'number' && anyErr.status >= 400 && anyErr.status < 600) {
@@ -145,6 +148,17 @@ export function createApp(deps: {
     res.json({ shipments: rows, total: rows.length });
   }));
 
+  app.get('/api/shipments/:awb/timeline', wrap(async (req, res) => {
+    const q = req.query as Record<string, string | undefined>;
+    const limit = q.limit ? Number(q.limit) : undefined;
+    if (limit !== undefined && !Number.isInteger(limit)) return res.status(400).json({ error: 'limit must be an integer' });
+    const events = await store.getShipmentTimeline(req.params.awb, {
+      tmsKeyHash: q.tmsKeyHash || undefined,
+      limit,
+    });
+    res.json({ awb: req.params.awb, events, total: events.length });
+  }));
+
   app.get('/api/conversations/:id', wrap(async (req, res) => {
     const conv = await service.getConversation(req.params.id);
     const [msgs, ops, tl, cache] = await Promise.all([
@@ -192,8 +206,14 @@ export function createApp(deps: {
     res.json(out);
   }));
 
-  app.get('/api/metrics', wrap(async (_req, res) => {
-    res.json(await service.metrics());
+  app.get('/api/metrics', wrap(async (req, res) => {
+    const q = req.query as Record<string, string | undefined>;
+    const from = q.from ? Number(q.from) : undefined;
+    const to = q.to ? Number(q.to) : undefined;
+    if ((from !== undefined && !Number.isFinite(from)) || (to !== undefined && !Number.isFinite(to))) {
+      return res.status(400).json({ error: 'from/to must be epoch milliseconds' });
+    }
+    res.json(await service.metrics({ from, to }));
   }));
 
   app.get('/api/brands', (_req, res) => {
@@ -214,6 +234,29 @@ export function createApp(deps: {
     next();
   };
   app.use('/api/admin/ai-providers', requireOpsStrict);
+  app.use('/api/admin/brands', requireOpsStrict);
+  app.get('/api/admin/brands', wrap(async (_req, res) => {
+    if (!brands) throw new ProviderError(503, 'Brand configuration service unavailable');
+    res.json({ brands: await brands.list() });
+  }));
+  app.post('/api/admin/brands', wrap(async (req, res) => {
+    if (!brands) throw new ProviderError(503, 'Brand configuration service unavailable');
+    res.status(201).json(await brands.create(req.body));
+  }));
+  app.put('/api/admin/brands/:name', wrap(async (req, res) => {
+    if (!brands) throw new ProviderError(503, 'Brand configuration service unavailable');
+    res.json(await brands.update(req.params.name, req.body));
+  }));
+  app.post('/api/admin/brands/:name/enable', wrap(async (req, res) => {
+    if (!brands) throw new ProviderError(503, 'Brand configuration service unavailable');
+    const enabled = z.object({ enabled: z.boolean() }).parse(req.body).enabled;
+    res.json(await brands.setEnabled(req.params.name, enabled));
+  }));
+  app.delete('/api/admin/brands/:name', wrap(async (req, res) => {
+    if (!brands) throw new ProviderError(503, 'Brand configuration service unavailable');
+    await brands.remove(req.params.name);
+    res.json({ ok: true });
+  }));
   const ensureProviderMgmt = () => {
     if (!providers || !router) throw new ProviderError(503, 'AI provider management is unavailable when LLM_PROVIDER is deterministic');
     return { providers, router };

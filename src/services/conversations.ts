@@ -12,7 +12,8 @@ import {
 } from '../lib/text.js';
 import { isStopMessage } from '../llm/deterministic.js';
 import { formatAddress as _fa, openingMessage, slotLabel, tpl, withTone } from '../lib/templates.js';
-import { actionAllowed, brandConfig, pickAllowedLanguage } from '../config/brands.js';
+import { actionAllowedFor, brandConfig, pickAllowedLanguage, type BrandConfig } from '../config/brands.js';
+import type { BrandConfigService } from './brand-config.js';
 
 export class AppError extends Error {
   constructor(public status: number, message: string) { super(message); this.name = 'AppError'; }
@@ -44,7 +45,12 @@ export class ConversationService {
     private tms: TmsProvider,
     private reasoning: ReasoningService,
     private cfg: { inrPer1kInputTokens: number; inrPer1kOutputTokens: number },
+    private brands?: BrandConfigService,
   ) {}
+
+  private async brand(brand: string): Promise<BrandConfig> {
+    return this.brands ? this.brands.get(brand) : brandConfig(brand);
+  }
 
   /** Serialises one conversation across instances (DB advisory lock) or in-process (memory store). */
   private withLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
@@ -91,7 +97,7 @@ export class ConversationService {
     }
     if (!ndr) throw new AppError(404, `Shipment ${awb} not found in TMS`);
 
-    const lang = pickAllowedLanguage(brandConfig(ndr.brand || 'Dellivery'), normalizeLang(ndr.customer?.preferred_language));
+    const lang = pickAllowedLanguage(await this.brand(ndr.brand || 'Dellivery'), normalizeLang(ndr.customer?.preferred_language));
     const now = Date.now();
     const conv: Conversation = {
       id: randomUUID(), awb, tmsKeyHash: keyHash, tmsApiKey,
@@ -133,7 +139,7 @@ export class ConversationService {
       const latest = await this.store.getConversationByAwb(ndr.awb, keyHash);
       if (latest) return { conversation: latest, created: false, duplicate: true };
     }
-    const lang = pickAllowedLanguage(brandConfig(ndr.brand || 'Dellivery'), normalizeLang(ndr.customer?.preferred_language));
+    const lang = pickAllowedLanguage(await this.brand(ndr.brand || 'Dellivery'), normalizeLang(ndr.customer?.preferred_language));
     const now = Date.now();
     const conv: Conversation = {
       id: randomUUID(), awb: ndr.awb, tmsKeyHash: keyHash, tmsApiKey,
@@ -295,14 +301,14 @@ export class ConversationService {
         conv.pending = { type: 'PAYMENT_MODE_PREPAID' };
         conv.state = 'AWAITING_CONFIRMATION';
         await this.timeline(conv, 'INTENT_IDENTIFIED', 'PREPAID_REQUESTED');
-        await say(this.toned(conv, T.confirmPrepaid, 'confirm'));
+        await say(await this.toned(conv, T.confirmPrepaid, 'confirm'));
         break;
       case 'REFUSAL_CONFIRMED':
       case 'NEVER_ORDERED':
         conv.pending = { type: 'RTO_CONFIRM', reason: interp.intent === 'NEVER_ORDERED' ? 'never_ordered' : 'customer_refused' };
         conv.state = 'AWAITING_CONFIRMATION';
         await this.timeline(conv, 'INTENT_IDENTIFIED', interp.intent);
-        await say(this.toned(conv, T.confirmRto, 'confirm'));
+        await say(await this.toned(conv, T.confirmRto, 'confirm'));
         break;
       default: // UNCLEAR
         if (conv.pending && conv.state === 'AWAITING_CONFIRMATION') {
@@ -323,18 +329,18 @@ export class ConversationService {
   }
 
   /** Applies the brand tone to confirmation/success text only (never to safety messages). */
-  private toned(conv: Conversation, text: string, kind: 'confirm' | 'success'): string {
-    return withTone(text, brandConfig(conv.brand).tone, conv.language, kind);
+  private async toned(conv: Conversation, text: string, kind: 'confirm' | 'success'): Promise<string> {
+    return withTone(text, (await this.brand(conv.brand)).tone, conv.language, kind);
   }
 
   private async confirmSummary(conv: Conversation, pending: PendingAction): Promise<string> {
     const T = tpl(conv.language);
     if (pending.type === 'REATTEMPT' && pending.reattempt?.date && pending.reattempt.slot) {
-      return this.toned(conv, T.confirmReattempt(humanDate(pending.reattempt.date), slotLabel(conv.language, pending.reattempt.slot)), 'confirm');
+      return await this.toned(conv, T.confirmReattempt(humanDate(pending.reattempt.date), slotLabel(conv.language, pending.reattempt.slot)), 'confirm');
     }
-    if (pending.type === 'ADDRESS_UPDATE' && pending.address) return this.toned(conv, T.confirmAddress(_fa(pending.address)), 'confirm');
-    if (pending.type === 'PAYMENT_MODE_PREPAID') return this.toned(conv, T.confirmPrepaid, 'confirm');
-    if (pending.type === 'RTO_CONFIRM') return this.toned(conv, T.confirmRto, 'confirm');
+    if (pending.type === 'ADDRESS_UPDATE' && pending.address) return await this.toned(conv, T.confirmAddress(_fa(pending.address)), 'confirm');
+    if (pending.type === 'PAYMENT_MODE_PREPAID') return await this.toned(conv, T.confirmPrepaid, 'confirm');
+    if (pending.type === 'RTO_CONFIRM') return await this.toned(conv, T.confirmRto, 'confirm');
     return T.unclear;
   }
 
@@ -360,7 +366,7 @@ export class ConversationService {
     if (!merged.slot) { conv.state = 'COLLECTING'; return T.askSlot; }
     conv.state = 'AWAITING_CONFIRMATION';
     await this.timeline(conv, 'INTENT_IDENTIFIED', `REATTEMPT ${merged.date} ${merged.slot}`);
-    return this.toned(conv, T.confirmReattempt(humanDate(merged.date), slotLabel(conv.language, merged.slot)), 'confirm');
+    return await this.toned(conv, T.confirmReattempt(humanDate(merged.date), slotLabel(conv.language, merged.slot)), 'confirm');
   }
 
   private async handleAddress(conv: Conversation, interp: Interpretation, _reask = false): Promise<string> {
@@ -427,7 +433,7 @@ export class ConversationService {
     if (!merged.pincode) { conv.state = 'COLLECTING'; return T.askAddress; }
     conv.state = 'AWAITING_CONFIRMATION';
     await this.timeline(conv, 'INTENT_IDENTIFIED', `ADDRESS_UPDATE ${merged.pincode}`);
-    return this.toned(conv, T.confirmAddress(_fa(merged)), 'confirm');
+    return await this.toned(conv, T.confirmAddress(_fa(merged)), 'confirm');
   }
 
   /* ---------------- operation execution with reconciliation ---------------- */
@@ -575,7 +581,7 @@ export class ConversationService {
     const pending = conv.pending;
     if (!pending) return null;
     const T = tpl(conv.language);
-    if (!actionAllowed(conv.brand, pending.type)) {
+    if (!actionAllowedFor(await this.brand(conv.brand), pending.type)) {
       await this.timeline(conv, 'BRAND_ACTION_BLOCKED', `${pending.type} not allowed for brand ${conv.brand}`);
       conv.state = 'HUMAN_HANDOFF';
       conv.pending = null;
@@ -595,7 +601,7 @@ export class ConversationService {
       conv.pending = null;
       conv.resolvedAt = conv.resolvedAt ?? Date.now();
       conv.state = pending.type === 'RTO_CONFIRM' ? 'RTO_CONFIRMED' : 'RESOLVED';
-      return this.successReply(conv, null, pending);
+      return await this.successReply(conv, null, pending);
     }
     if (!op) {
       op = await this.store.createOperation({
@@ -658,20 +664,20 @@ export class ConversationService {
     conv.state = pending.type === 'RTO_CONFIRM' ? 'RTO_CONFIRMED' : 'RESOLVED';
     if (pending.type === 'RTO_CONFIRM') await this.timeline(conv, 'RTO_CONFIRMED', String(pending.reason || ''));
     await this.timeline(conv, 'CUSTOMER_INFORMED', pending.type);
-    return this.successReply(conv, result, pending);
+    return await this.successReply(conv, result, pending);
   }
 
-  private successReply(conv: Conversation, result: ShipmentInfo | null, pending?: PendingAction): string {
+  private async successReply(conv: Conversation, result: ShipmentInfo | null, pending?: PendingAction): Promise<string> {
     const T = tpl(conv.language);
     const type = pending?.type;
     switch (type) {
       case 'REATTEMPT': {
         const ra = pending!.reattempt!;
-        return this.toned(conv, T.successReattempt(humanDate(ra.date!), slotLabel(conv.language, ra.slot!)), 'success');
+        return await this.toned(conv, T.successReattempt(humanDate(ra.date!), slotLabel(conv.language, ra.slot!)), 'success');
       }
-      case 'ADDRESS_UPDATE': return this.toned(conv, T.successAddress, 'success');
-      case 'PAYMENT_MODE_PREPAID': return this.toned(conv, T.successPrepaid(result?.payment_link || null), 'success');
-      case 'RTO_CONFIRM': return this.toned(conv, T.successRto, 'success');
+      case 'ADDRESS_UPDATE': return await this.toned(conv, T.successAddress, 'success');
+      case 'PAYMENT_MODE_PREPAID': return await this.toned(conv, T.successPrepaid(result?.payment_link || null), 'success');
+      case 'RTO_CONFIRM': return await this.toned(conv, T.successRto, 'success');
       default: return T.postResolveAck;
     }
   }
@@ -758,9 +764,12 @@ export class ConversationService {
 
   /* ---------------- metrics (genuine data only) ---------------- */
 
-  async metrics() {
-    const [convs, ops] = await Promise.all([this.store.listConversations({}), this.store.listOperations()]);
-    const succeeded = ops.filter((o) => o.status === 'SUCCEEDED');
+  async metrics(range?: { from?: number; to?: number }) {
+    const [allConvs, ops] = await Promise.all([this.store.listConversations({}), this.store.listOperations()]);
+    const convs = allConvs.filter((c) => (range?.from === undefined || c.createdAt >= range.from) && (range?.to === undefined || c.createdAt <= range.to));
+    const byId = new Map(convs.map((c) => [c.id, c]));
+    const inRangeOps = ops.filter((o) => byId.has(o.conversationId));
+    const succeeded = inRangeOps.filter((o) => o.status === 'SUCCEEDED');
     const rescuedConvIds = new Set(
       succeeded.filter((o) => ['REATTEMPT', 'ADDRESS_UPDATE', 'PAYMENT_MODE_PREPAID'].includes(o.type)).map((o) => o.conversationId),
     );
@@ -771,6 +780,21 @@ export class ConversationService {
     const durations = convs.filter((c) => c.resolvedAt).map((c) => (c.resolvedAt! - c.createdAt) / 1000);
     const avgResolveSec = durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : null;
     const humanInterventions = convs.filter((c) => c.owner || c.state === 'HUMAN_HANDOFF').length;
+
+    // Shipment-level dedupe by tenant (tmsKeyHash) + AWB: multiple conversations on the
+    // same shipment must not inflate shipment outcomes.
+    const shipKey = (c: Conversation) => `${c.tmsKeyHash}:${c.awb}`;
+    const shipKeys = new Set(convs.map(shipKey));
+    const rescuedShipKeys = new Set([...rescuedConvIds].map((id) => byId.get(id)).filter(Boolean).map((c) => shipKey(c!)));
+    const rtoShipKeys = new Set(convs.filter((c) => c.state === 'RTO_CONFIRMED').map(shipKey));
+    const shipmentOutcomes = {
+      rescuedAction: rescuedShipKeys.size,
+      rtoConfirmed: rtoShipKeys.size,
+      optedOut: new Set(convs.filter((c) => c.state === 'OPTED_OUT').map(shipKey)).size,
+      closedPolite: new Set(convs.filter((c) => c.state === 'CLOSED_POLITE').map(shipKey)).size,
+      unresponsive: new Set(convs.filter((c) => c.state === 'UNRESPONSIVE').map(shipKey)).size,
+      open: new Set(convs.filter((c) => !['RESOLVED', 'RTO_CONFIRMED', 'OPTED_OUT', 'CLOSED_POLITE', 'UNRESPONSIVE'].includes(c.state)).map(shipKey)).size,
+    };
     const stats = this.reasoning.llmStats;
     const inTokens = stats?.inputTokens || 0;
     const outTokens = stats?.outputTokens || 0;
@@ -787,8 +811,29 @@ export class ConversationService {
       rtoConfirmations: rtos,
       avgTimeToResolveSec: avgResolveSec,
       humanInterventions,
+      range: range || null,
+      shipmentLevel: {
+        totalShipments: shipKeys.size,
+        rescuedAction: rescuedShipKeys.size,
+        rescuePct: shipKeys.size ? Math.round((rescuedShipKeys.size / shipKeys.size) * 1000) / 10 : 0,
+        rtoConfirmed: rtoShipKeys.size,
+        rtoPctOfNdr: shipKeys.size ? Math.round((rtoShipKeys.size / shipKeys.size) * 1000) / 10 : 0,
+        outcomes: shipmentOutcomes,
+      },
+      definitions: {
+        customersContacted: 'conversations opened in range (one opening message each); not a confirmed customer contact',
+        customersResponded: 'conversations in range with at least one customer message',
+        casesResolved: 'conversations in range in RESOLVED or RTO_CONFIRMED, or with resolvedAt set',
+        shipmentsRescued: 'distinct conversations with a SUCCEEDED REATTEMPT, ADDRESS_UPDATE or PAYMENT_MODE_PREPAID operation (authorised recovery action; NOT final delivery confirmation)',
+        rescuePct: 'shipmentsRescued / customersContacted * 100 (conversation-level denominator)',
+        shipmentLevelRescuePct: 'distinct tenant+AWB shipments with a rescued action / distinct tenant+AWB NDR shipments in range',
+        rtoConfirmations: 'conversations in RTO_CONFIRMED; shipmentLevel.rtoConfirmed dedupes by tenant+AWB',
+        avgTimeToResolveSec: 'mean (resolvedAt - createdAt) over conversations with resolvedAt',
+        humanInterventions: 'conversations with an operator owner or in HUMAN_HANDOFF',
+        unknownOutcomes: 'operations in UNKNOWN or RECONCILIATION_REQUIRED are NOT counted as rescued or failed',
+      },
       operations: {
-        total: ops.length,
+        total: inRangeOps.length,
         succeeded: succeeded.length,
         failed: ops.filter((o) => o.status === 'FAILED').length,
         unknown: ops.filter((o) => o.status === 'UNKNOWN').length,
