@@ -114,7 +114,14 @@ try {
   // --- customer chat: multilingual flow ending in a verified TMS write ---
   await page.goto(`${BASE}/?chat=${cid}`);
   await page.getByRole('heading', { name: /Customer chat/ }).waitFor();
-  await page.getByRole('button', { name: /Main ghar pe nahi tha/ }).click();
+  // pick a non-Sunday day word so the test is date-independent
+  const todayIst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const [yy, mm, dd] = todayIst.split('-').map(Number);
+  const tomorrowDow = new Date(Date.UTC(yy, mm - 1, dd + 1)).getUTCDay();
+  const dayWord = tomorrowDow !== 0 ? 'kal' : 'parso';
+  const chatInput2 = page.getByPlaceholder(/Type a message/);
+  await chatInput2.fill(`Main ghar pe nahi tha, ${dayWord} subah theek hai`);
+  await chatInput2.press('Enter');
   await page.getByText(/Confirm karne ke liye/).first().waitFor();
   const chatInput = page.getByPlaceholder(/Type a message/);
   await chatInput.fill('Haan sahi hai');

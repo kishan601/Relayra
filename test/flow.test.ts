@@ -43,9 +43,12 @@ describe('evaluator contract', () => {
   });
 
   it('reschedule: confirm-first, then exactly one TMS write', async () => {
+    const { validateAttemptDate } = await import('../src/lib/text.js');
+    const offset = validateAttemptDate(addDaysIST(istToday(), 1)).ok ? 1 : 2;
+    const dayWord = offset === 1 ? 'kal' : 'parso';
     const ndr = await freshNdr('CUSTOMER_NOT_REACHABLE', 'hinglish');
     const cid = await startEval(ndr.awb);
-    const r1 = await send(cid, 'Main ghar pe nahi tha, parso subah theek hai');
+    const r1 = await send(cid, `Main ghar pe nahi tha, ${dayWord} subah theek hai`);
     expect(r1.join(' ')).toMatch(/confirm/i);
     // not yet written
     expect(sim.shipmentSnapshot(ndr.awb)?.next_attempt).toBeFalsy();
@@ -53,7 +56,7 @@ describe('evaluator contract', () => {
     expect(r2.join(' ')).toMatch(/Ho gaya|schedule/);
     const ship = sim.shipmentSnapshot(ndr.awb)!;
     expect(ship.status).toBe('REATTEMPT_SCHEDULED');
-    expect(ship.next_attempt?.date).toBe(addDaysIST(istToday(), 2));
+    expect(ship.next_attempt?.date).toBe(addDaysIST(istToday(), offset));
     expect(ship.next_attempt?.slot).toBe('morning');
     // duplicate confirm does not double-book
     await send(cid, 'Haan sahi hai');

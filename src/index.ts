@@ -16,41 +16,21 @@ async function main() {
   }
 
   // Reminder ticker: one reminder after REMINDER_AFTER_MINUTES without reply, then hand to ops.
+  const { runReminderTick } = await import('./services/reminders.js');
   const reminderMs = Math.max(1, config.reminderAfterMinutes) * 60_000;
   const ticker = setInterval(async () => {
-    try {
-      const convs = await store.listConversations({});
-      const now = Date.now();
-      for (const conv of convs) {
-        if (['RESOLVED', 'RTO_CONFIRMED', 'OPTED_OUT', 'CLOSED_POLITE', 'HUMAN_HANDOFF', 'UNRESPONSIVE'].includes(conv.state)) continue;
-        if (conv.owner || conv.lastCustomerAt) continue;
-        const msgs = await store.listMessages(conv.id);
-        const reminderMsg = msgs.filter((m) => (m.meta as any)?.kind === 'reminder').pop();
-        if (!reminderMsg && now - conv.createdAt >= reminderMs) {
-          await service.sendReminder(conv.id);
-        } else if (reminderMsg && now - reminderMsg.at >= reminderMs) {
-          await service.sendReminder(conv.id); // second call hands off to ops
-        }
-      }
-    } catch (e) {
-      console.error('[relayra] reminder ticker error', e);
-    }
+    try { await runReminderTick(store, service, reminderMs); }
+    catch (e) { console.error('[relayra] reminder ticker error', e); }
   }, 60_000);
   ticker.unref();
 
-  // Optional polling ingestion.
+  // Optional polling ingestion (webhook fallback). Disabled by default; enable with
+  // POLL_NDR_MINUTES>0 and TMS_API_KEY. Deduplication is shared with the webhook path.
   if (config.pollNdrMinutes > 0 && config.tmsApiKey) {
+    const { runPollOnce } = await import('./services/ingestion.js');
     const poll = async () => {
-      try {
-        let page: number | null = 1;
-        while (page) {
-          const r = await tms.listNdr(config.tmsApiKey, { status: 'open', page, perPage: 50 });
-          for (const ndr of r.data) await service.startFromNdrEvent(ndr, config.tmsApiKey);
-          page = r.nextPage;
-        }
-      } catch (e) {
-        console.error('[relayra] poll error', e);
-      }
+      try { await runPollOnce(tms, service, config.tmsApiKey); }
+      catch (e) { console.error('[relayra] poll error (will retry next interval)', e); }
     };
     const iv = setInterval(poll, config.pollNdrMinutes * 60_000);
     iv.unref();

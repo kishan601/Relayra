@@ -144,3 +144,36 @@ Evidence strength: backend/TMS/safety verified on real Neon and real competition
 - No application source was modified; existing phase audits and Git history preserved.
 
 Ending Git status: clean apart from this new audit file and directory.
+
+---
+
+## 10. Dated remediation results — Batch 1 (P0/P1/P2), 2026-12-22
+
+| ID | Before | After | Evidence | Record |
+|---|---|---|---|---|
+| G02 (High) | OPEN — raw address/landmark in LLM prompt history | **CLOSED** | outgoing-prompt assertion in `npm run checks` 47/47; structured extraction preserved | `Audit/Bugs/Closed/BUG-001-G02-pii-masking.md` |
+| G03 (Medium) | PARTIAL — 120 min reminder | **CLOSED** — 30 min default, one reminder + 60 min handoff | `npm run checks` 47/47 timing tests | `BUG-001-G03-reminder-cadence.md` |
+| G01 (Medium) | OPEN — brief missing | **CLOSED** — exact 60-line `README.md.txt` restored & unignored | line count + `git check-ignore` | `BUG-001-G01-requirements-preservation.md` |
+| G05 (Medium) | PARTIAL — untested pricing | **CLOSED (owner blocker: real rates)** | priced cost test in `npm run checks` 47/47 | `BUG-001-G05-inr-cost.md` |
+| G06 (Medium) | PARTIAL — ingestion untested | **CLOSED** — dedup + 429 recovery, defaults unchanged | `npm run checks` 47/47 | `BUG-001-G06-automatic-ingestion.md` |
+| G04 (Low) | PARTIAL — no held-out set | **CLOSED (limitations)** — 24 unseen cases: det 50%, NIM 75%, combined 83.3%, LM Studio unreachable | `docs/heldout-eval-results.md` | `BUG-001-G04-language-generalisation.md` |
+| G08 (Medium) | PARTIAL/BLOCKED | **PARTIAL — Vite production build & E2E verified; Docker BLOCKED** | `npx vite build`, `npm test` 36/36, E2E 16/16 on Vite assets; no Docker/WSL distro | `Audit/Bugs/Live/BUG-001-G08-production-verification.md` |
+
+### Updated compliance matrix (after Batch 1)
+| Criterion | Before | After |
+|---|---|---|
+| M1 | CLOSED | CLOSED |
+| M2 | CLOSED | CLOSED (G06 ingestion verified) |
+| M3 | PARTIAL | **PARTIAL** (G03 closed; G04 generalisation limitations documented) |
+| M4 | PARTIAL | PARTIAL (Batch 2 G10) |
+| M5 | PARTIAL | **PARTIAL** (G08 Vite production verified; Docker remains blocked; Batch 2 G09) |
+| M6 | PARTIAL | **CLOSED** (G02 high-severity PII defect fixed and verified) |
+| Evaluator contract | CLOSED | CLOSED |
+| G1 | PARTIAL | PARTIAL (G05 math verified; real ₹ number awaits owner pricing) |
+| G2 | PARTIAL | PARTIAL (Batch 2 G11) |
+| Bonus pincode / hi+ta | CLOSED | CLOSED |
+| Bonus voice | OPEN (deferred) | OPEN (Batch 2 G07) |
+
+Regression suite after Batch 1: `npm run checks` 47/47 · `npm test` (Vitest) 36/36 · `npm run eval` 300/300 · browser E2E 16/16 (Vite production assets) · Neon persistence 20/20 · live competition TMS 6/6 · server/client TypeScript + Vite build PASS · held-out eval (deterministic 12/24, NVIDIA 18/24, combined 20/24; LM Studio unreachable).
+
+No mandatory requirement remains partially classified due to a High-severity defect; remaining PARTIAL items are Batch 2 P3 items and owner/environment blockers.

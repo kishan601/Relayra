@@ -45,10 +45,17 @@ export class ReasoningService {
     if (!this.llm) return det;
     let raw: LlmRaw | null = null;
     try {
+      // The model never receives raw customer address or phone/email prose. Address
+      // fields are extracted locally and passed as non-identifying presence flags.
       raw = await this.llm.interpret({
         message: req.text,
         history: req.history,
-        context: req.context as unknown as Record<string, unknown>,
+        context: {
+          ...req.context,
+          address: undefined,
+          hasAddress: !!det.address?.line1,
+          hasLandmark: !!det.address?.landmark,
+        } as unknown as Record<string, unknown>,
       });
     } catch {
       raw = null;
@@ -73,7 +80,9 @@ export class ReasoningService {
       language: (raw.language || det.language) as Lang,
       confidence: typeof raw.confidence === 'number' ? raw.confidence : 0.5,
       reattempt,
-      address: raw.address,
+      // Structured address extraction stays deterministic and local so raw PII
+      // never needs to be sent to or returned from a third-party model.
+      address: det.address,
       paymentMode: raw.paymentMode,
       reasonNote: raw.reasonNote,
       needsHuman: !!raw.needsHuman || raw.intent === 'HUMAN_HANDOFF',

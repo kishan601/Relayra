@@ -33,16 +33,20 @@ async function main() {
   assert.equal((await request(app).post('/api/eval/conversations').send({ awb: 'NOPE', tms_api_key: 'simulator' })).status, 404); ok('bad AWB -> 404');
   assert.equal((await request(app).post('/api/eval/conversations').send({ awb: 'x' })).status, 400); ok('bad shape -> 400');
 
-  // reattempt confirm-first + idempotent
+  // reattempt confirm-first + idempotent (choose a non-Sunday day word so the
+  // test does not depend on which weekday it is run)
   {
+    const { validateAttemptDate } = await import('../src/lib/text.js');
+    const offset = validateAttemptDate(addDaysIST(istToday(), 1)).ok ? 1 : 2;
+    const dayWord = offset === 1 ? 'kal' : 'parso';
     const ndr = await fresh('CUSTOMER_NOT_REACHABLE', 'hinglish');
     const cid = await start(ndr.awb);
-    const r1 = await send(cid, 'Main ghar pe nahi tha, parso subah theek hai');
+    const r1 = await send(cid, `Main ghar pe nahi tha, ${dayWord} subah theek hai`);
     assert.match(r1.join(' '), /confirm/i);
     assert.equal(sim.shipmentSnapshot(ndr.awb)?.next_attempt, null);
     await send(cid, 'Haan sahi hai');
     const ship = sim.shipmentSnapshot(ndr.awb)!;
-    assert.equal(ship.next_attempt?.date, addDaysIST(istToday(), 2));
+    assert.equal(ship.next_attempt?.date, addDaysIST(istToday(), offset));
     assert.equal(ship.next_attempt?.slot, 'morning');
     await send(cid, 'Haan sahi hai');
     const detail = await request(app).get(`/api/conversations/${cid}`).expect(200);
@@ -723,6 +727,157 @@ async function main() {
     } finally {
       await rt3.store.close();
     }
+  }
+
+  /* ---------------- Batch 1 remediation tests ---------------- */
+
+  // BUG-001-G02: no customer address/phone/email prose reaches the third-party model,
+  // while local structured address extraction still works.
+  {
+    const { maskPiiForLlm } = await import('../src/lib/text.js');
+    const { OpenAICompatibleLlmProvider } = await import('../src/llm/openai-compatible.js');
+    const { ReasoningService } = await import('../src/llm/reasoning.js');
+    const addrText = 'Flat 302, Shanti Apartments, Sector 21';
+    const lmText = 'SBI ATM';
+    const raw = 'Address galat hai. Flat 302, Shanti Apartments, Sector 21, near SBI ATM, pincode 560038, call 9876543210 or x@y.com';
+    assert.equal(maskPiiForLlm(raw).includes(addrText), false);
+    assert.equal(maskPiiForLlm(raw).includes(lmText), false);
+    assert.equal(maskPiiForLlm(raw).includes('9876543210'), false);
+    assert.equal(maskPiiForLlm(raw).includes('x@y.com'), false);
+    assert.equal(maskPiiForLlm(raw).includes('560038'), true); // pincode retained
+
+    // Inspect the actual outgoing prompt body of a real OpenAI-compatible adapter call.
+    const realFetch = globalThis.fetch;
+    let sentBody = '';
+    globalThis.fetch = (async (_u: any, init: any) => {
+      sentBody = String(init.body);
+      return new Response(JSON.stringify({
+        model: 'stub-model',
+        choices: [{ message: { content: JSON.stringify({ intent: 'ADDRESS_CORRECTION_REQUESTED', language: 'en', confidence: 0.7 }) } }],
+      }), { status: 200 });
+    }) as any;
+    try {
+      const svc = new ReasoningService(new OpenAICompatibleLlmProvider({
+        baseUrl: 'http://stub.local/v1', model: 'stub-model', timeoutMs: 1000, requiresApiKey: false,
+      }), { alwaysCallLlm: true });
+      const out = await svc.interpret({ text: raw, history: [{ role: 'agent', text: `Send to ${addrText} near ${lmText}` }], context: { language: 'en' } });
+      assert.equal(sentBody.includes(addrText), false, 'line1 leaked into prompt');
+      assert.equal(sentBody.includes(lmText), false, 'landmark leaked into prompt');
+      assert.equal(sentBody.includes('9876543210'), false, 'phone leaked into prompt');
+      assert.equal(sentBody.includes('x@y.com'), false, 'email leaked into prompt');
+      assert.equal(sentBody.includes('"address"'), false, 'raw address object leaked into context');
+      assert.equal(sentBody.includes('hasAddress'), true);
+      assert.equal(out.address?.line1, addrText); // structured extraction preserved locally
+      assert.equal(out.address?.landmark, lmText);
+      assert.equal(out.address?.pincode, '560038');
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    ok('G02: outgoing LLM prompts contain no address/phone/email; structured extraction preserved');
+  }
+
+  // BUG-001-G03: reminder timing (30-min default), one reminder, handoff, recovery.
+  {
+    const { runReminderTick } = await import('../src/services/reminders.js');
+    assert.equal(defaultConfig().reminderAfterMinutes, 30);
+    const rt4 = await buildRuntime(defaultConfig());
+    try {
+      const sim4 = rt4.tms as SimulatorTmsProvider;
+      const ndr = await sim4.createSandboxNdr('simulator', { reason_code: 'CUSTOMER_NOT_REACHABLE' });
+      const start = await request(rt4.app).post('/api/eval/conversations').send({ awb: ndr.awb, tms_api_key: 'simulator' });
+      const cid = start.body.conversation_id;
+      const conv = await rt4.store.getConversation(cid);
+      const t0 = conv!.createdAt;
+      const MIN = 30 * 60_000;
+      let r = await runReminderTick(rt4.store, rt4.service, MIN, t0 + MIN - 1000);
+      assert.equal(r.sent, 0, 'no reminder before 30 minutes');
+      r = await runReminderTick(rt4.store, rt4.service, MIN, t0 + MIN);
+      assert.equal(r.sent, 1, 'one reminder at 30 minutes');
+      const msgs1 = await rt4.store.listMessages(cid);
+      assert.equal(msgs1.filter((m) => (m.meta as any)?.kind === 'reminder').length, 1);
+      const reminderAt = msgs1.find((m) => (m.meta as any)?.kind === 'reminder')!.at;
+      r = await runReminderTick(rt4.store, rt4.service, MIN, reminderAt + MIN + 1000);
+      assert.equal(r.sent, 0, 'never a second reminder');
+      assert.equal(r.handedOff, 1, 'handoff 30 min after the reminder (under 2h)');
+      assert.equal((await rt4.store.getConversation(cid))?.state, 'UNRESPONSIVE');
+      r = await runReminderTick(rt4.store, rt4.service, MIN, reminderAt + 2 * MIN);
+      assert.equal(r.sent + r.handedOff, 0, 'idempotent once handed off');
+    } finally { await rt4.store.close(); }
+    ok('G03: 30-min reminder, exactly one, handoff at 60 min, no duplicates');
+  }
+
+  // BUG-001-G05: token accounting, configurable pricing, cost per rescue, avoided RTO,
+  // net savings, and honest null behaviour when no pricing is configured.
+  {
+    assert.equal(defaultConfig().inrPer1kInputTokens, 0); // never invent a price
+    const rt5 = await buildRuntime(defaultConfig({
+      inrPer1kInputTokens: 0.5, inrPer1kOutputTokens: 1.5,
+      llmProvider: 'nvidia', nvidiaApiKey: 'stub',
+    }));
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (_u: any, init: any) => {
+      const url = String(_u);
+      if (url.includes('/chat/completions')) {
+        return new Response(JSON.stringify({
+          model: 'stub-model',
+          choices: [{ message: { content: JSON.stringify({ intent: 'UNCLEAR', language: 'en', confidence: 0.4 }) } }],
+          usage: { prompt_tokens: 2000, completion_tokens: 1000 },
+        }), { status: 200 });
+      }
+      return realFetch(_u, init);
+    }) as any;
+    try {
+      const sim5 = rt5.tms as SimulatorTmsProvider;
+      const ndr = await sim5.createSandboxNdr('simulator', { reason_code: 'CUSTOMER_NOT_REACHABLE' });
+      const start = await request(rt5.app).post('/api/eval/conversations').send({ awb: ndr.awb, tms_api_key: 'simulator' });
+      const cid = start.body.conversation_id;
+      await request(rt5.app).post(`/api/eval/conversations/${cid}/messages`).send({ text: 'hmm okay' }); // forces LLM call
+      const dayWord = (await import('../src/lib/text.js')).validateAttemptDate(
+        (await import('../src/lib/text.js')).addDaysIST((await import('../src/lib/text.js')).istToday(), 1),
+      ).ok ? 'kal' : 'parso';
+      await request(rt5.app).post(`/api/eval/conversations/${cid}/messages`).send({ text: `${dayWord} morning please` });
+      await request(rt5.app).post(`/api/eval/conversations/${cid}/messages`).send({ text: 'Yes, correct' });
+      const m = await request(rt5.app).get('/api/metrics');
+      assert.equal(m.body.llm.inputTokens, 2000);
+      assert.equal(m.body.llm.outputTokens, 1000);
+      assert.equal(m.body.estimatedLlmCostInr, 2.5);
+      assert.equal(m.body.shipmentsRescued, 1);
+      assert.equal(m.body.costPerRescuedShipmentInr, 2.5);
+      assert.deepEqual(m.body.avoidedRtoCostInr, { min: 150, max: 200 });
+      assert.deepEqual(m.body.estimatedNetSavingsInr, { min: 147.5, max: 197.5 });
+    } finally {
+      globalThis.fetch = realFetch;
+      await rt5.store.close();
+    }
+    ok('G05: token accounting, INR cost/rescue, avoided RTO, net savings');
+  }
+
+  // BUG-001-G06: polling/webhook prerequisites, dedup and transient failure recovery.
+  {
+    const { runPollOnce } = await import('../src/services/ingestion.js');
+    const { TmsError } = await import('../src/tms/client.js');
+    assert.equal(defaultConfig().pollNdrMinutes, 0, 'production default unchanged (opt-in polling)');
+    assert.equal(defaultConfig().publicBaseUrl, '', 'webhook registration requires PUBLIC_BASE_URL');
+
+    const rt6 = await buildRuntime(defaultConfig());
+    try {
+      const sim6 = rt6.tms as SimulatorTmsProvider;
+      // transient TMS failure surfaces for interval retry without creating anything
+      sim6.setFailMode('rateLimitOnce'); // transient 429 on a read
+      let failed = false;
+      try { await runPollOnce(sim6, rt6.service, 'simulator'); } catch { failed = true; }
+      assert.equal(failed, true);
+      sim6.setFailMode('none');
+
+      const first = await runPollOnce(sim6, rt6.service, 'simulator');
+      const second = await runPollOnce(sim6, rt6.service, 'simulator');
+      assert.ok(first.created > 0);
+      assert.equal(second.created, 0, 'no duplicate conversations on repeat poll');
+      assert.equal(second.duplicates, first.seen);
+      const all = await rt6.store.listConversations({});
+      assert.equal(all.length, first.created, 'one conversation per logical NDR');
+    } finally { await rt6.store.close(); }
+    ok('G06: polling dedup, transient failure recovery, opt-in defaults unchanged');
   }
 
   console.log(`\nAll ${passed} checks passed.`);

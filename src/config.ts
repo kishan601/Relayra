@@ -74,7 +74,7 @@ export function loadConfig(): AppConfig {
     appSecret: process.env.APP_SECRET || '',
     llmPrimaryCooldownMs: num('LLM_PRIMARY_COOLDOWN_MS', 10 * 60_000),
     enableEvalApi: process.env.ENABLE_EVAL_API !== 'false',
-    reminderAfterMinutes: num('REMINDER_AFTER_MINUTES', 120),
+    reminderAfterMinutes: num('REMINDER_AFTER_MINUTES', 30),
     pollNdrMinutes: num('POLL_NDR_MINUTES', 0),
     publicBaseUrl: (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, ''),
     inrPer1kInputTokens: num('INR_PER_1K_INPUT_TOKENS', 0),

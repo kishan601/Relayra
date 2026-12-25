@@ -45,7 +45,7 @@ export function defaultConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     appSecret: '',
     llmPrimaryCooldownMs: 10 * 60_000,
     enableEvalApi: true,
-    reminderAfterMinutes: 120,
+    reminderAfterMinutes: 30,
     pollNdrMinutes: 0,
     publicBaseUrl: '',
     inrPer1kInputTokens: 0,

@@ -80,12 +80,13 @@ async function main() {
   const today = istToday();
   const off1 = isSunday(addDays(today, 1)) ? 2 : 1;
   const off2 = isSunday(addDays(today, 2)) ? 1 : 2;
+  const wordFor = (off) => (off === 1 ? 'kal' : off === 2 ? 'parso' : 'aaj');
   let passed = 0, total = 0;
   const run = async (s) => { total++; if (await play(key, s)) passed++; };
 
   await run({
-    label: 'reattempt hinglish (+2 morning)', reason: 'CUSTOMER_NOT_REACHABLE', lang: 'hinglish',
-    turns: ['Main ghar pe nahi tha, parso subah theek hai', 'Haan sahi hai'],
+    label: `reattempt hinglish (+${off2} morning)`, reason: 'CUSTOMER_NOT_REACHABLE', lang: 'hinglish',
+    turns: [`Main ghar pe nahi tha, ${wordFor(off2)} subah theek hai`, 'Haan sahi hai'],
     verify: (s) => s.next_attempt?.date === addDays(today, off2) && s.next_attempt?.slot === 'morning',
   });
   await run({

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Intent, Lang } from '../types.js';
-import { maskPii } from '../lib/text.js';
+import { maskPiiForLlm } from '../lib/text.js';
 import type { LlmProvider, LlmRaw, LlmStats } from './provider.js';
 
 const INTENTS: Intent[] = [
@@ -189,11 +189,14 @@ export class OpenAICompatibleLlmProvider implements LlmProvider {
     if (!this.cfg.apiKey && this.cfg.requiresApiKey !== false) return null;
     this.stats.calls += 1;
     const started = Date.now();
-    const historyText = req.history.slice(-6).map((m) => `${m.role}: ${maskPii(m.text)}`).join('\n');
+    const addr = req.context.address as { line1?: string; landmark?: string } | undefined;
+    const historyText = req.history.slice(-6).map((m) => `${m.role}: ${maskPiiForLlm(m.text)}`).join('\n');
+    const safeContext = { ...req.context };
+    delete safeContext.address;
     const userContent = [
-      `Context (masked): ${JSON.stringify({ ...req.context })}`,
+      `Context (masked): ${JSON.stringify(safeContext)}`,
       historyText ? `Conversation so far:\n${historyText}` : 'Conversation so far: (none)',
-      `Latest customer message: ${maskPii(req.message)}`,
+      `Latest customer message: ${maskPiiForLlm(req.message, addr)}`,
       'Return only the JSON object described in your instructions.',
     ].join('\n\n');
     const messages = [

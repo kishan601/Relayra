@@ -1,6 +1,6 @@
 # Evaluation Results — Relayra (300 pilot conversations)
 
-Generated 2026-12-23T08:27:08.326Z against the TMS simulator with deterministic reasoning (no external model calls; offline regression suite). The same harness can run against the live competition TMS with a bounded subset (rate limit 30/min).
+Generated 2026-12-25T06:36:36.917Z against the TMS simulator with deterministic reasoning (no external model calls; offline regression suite). The same harness can run against the live competition TMS with a bounded subset (rate limit 30/min).
 
 **Overall: 300/300 (100%) correct business outcomes.**
 
@@ -29,7 +29,7 @@ Generated 2026-12-23T08:27:08.326Z against the TMS simulator with deterministic 
 
 ## Cost snapshot (in-process run)
 
-- Cases contacted: 300, rescued (reattempt/address/prepaid succeeded): 183
+- Cases contacted: 300, rescued (reattempt/address/prepaid succeeded): 133
 - LLM calls (deterministic mode): 0; estimated LLM cost ₹null (rates configurable via INR_PER_1K_*_TOKENS; ₹ cost per rescued shipment: n/a — set provider pricing to estimate)
 - For finance: each avoided RTO saves ₹150–₹200. With provider pricing configured, cost-per-rescued = total LLM cost ÷ rescued shipments (see /api/metrics).
 

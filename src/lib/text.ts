@@ -12,6 +12,37 @@ export function maskPii(text: string): string {
     });
 }
 
+/**
+ * Strict PII masking for text sent to third-party inference providers.
+ * Removes emails, phone-like number runs AND customer address / landmark prose
+ * (using both lexical patterns and exact spans identified by the local parser).
+ * Pincodes (6 digits) and non-identifying intent/date/slot words are preserved.
+ */
+export function maskPiiForLlm(text: string, extracted?: { line1?: string; landmark?: string }): string {
+  let out = maskPii(text);
+  const strip = (tag: string, span?: string) => {
+    if (!span) return;
+    const s = span.trim();
+    if (s.length < 3) return;
+    const escaped = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(escaped, 'gi'), tag);
+  };
+  strip('[address]', extracted?.line1);
+  strip('[landmark]', extracted?.landmark);
+
+  // Lexical address / landmark clauses in EN / HI / Hinglish / TA.
+  out = out
+    .replace(/\b(?:landmark\s*:?|near)\s+[^,;\n]+/gi, '[landmark]')
+    .replace(/\b(?:flat|house|plot|apartment|building|door|sector|street|road|lane|cross|colony|nagar|extension|layout|block)\b[^,;\n]*/gi, '[address]')
+    .replace(/(?:के पास|क पास|अरुगில்|அருகில்)\s*[^,;\n]+/gi, '[landmark]')
+    .replace(/[^,;\n]*\b(?:मकान|फ्लैट|पता|இல்லம்|முகவரி)\b[^,;\n]*/gi, '[address]');
+  // Any remaining clause with both letters and a house/building number is address-like.
+  out = out.replace(/[^,;\n]*\b\d+[a-z]?\b[^,;\n]*[a-z]{4,}[^,;\n]*/gi, (m) =>
+    (/\b\d{6}\b/.test(m) || /\b(?:tomorrow|today|day after|parso|kal|morning|afternoon|evening|subah|shaam|dopahar|नाट|நாளை)\b/i.test(m))
+      ? m : '[address]');
+  return out;
+}
+
 export function firstName(name?: string): string {
   if (!name) return '';
   return name.trim().split(/\s+/)[0] || '';

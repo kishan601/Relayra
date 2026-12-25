@@ -136,6 +136,7 @@ export class SimulatorTmsProvider implements TmsProvider {
   }
 
   async listNdr(_key: string, opts: { status?: string; page: number; perPage: number }) {
+    this.maybeFail(false);
     const all = [...this.records.values()]
       .filter((r) => (opts.status === 'closed' ? r.closed : opts.status === 'open' ? !r.closed : true))
       .map((r) => structuredClone({ ...r.ndr, status: r.closed ? 'closed' : 'open' }));

@@ -1,0 +1,24 @@
+{"id":"H001","language":"en","text":"I'm stuck in a meeting all afternoon, could you send the guy tomorrow first thing?","gold_intent":"RESCHEDULE_REQUESTED","slot":"morning","day_offset":1,"category":"reschedule"}
+{"id":"H002","language":"en","text":"My neighbour will sign for it if you come in the late slot the day after tomorrow.","gold_intent":"RESCHEDULE_REQUESTED","slot":"evening","day_offset":2,"category":"reschedule"}
+{"id":"H003","language":"en","text":"Please drop it at 42, Lotus Residency, 3rd Main, near the water tank, 560034.","gold_intent":"ADDRESS_CORRECTION_REQUESTED","pincode":"560034","category":"address"}
+{"id":"H004","language":"en","text":"I'd rather settle the amount right now on UPI than pay the courier.","gold_intent":"PREPAID_REQUESTED","category":"prepaid"}
+{"id":"H005","language":"en","text":"Cancel this order, it was a mistaken purchase and I don't want it.","gold_intent":"REFUSAL_CONFIRMED","category":"refusal"}
+{"id":"H006","language":"en","text":"Someone else in my family must have placed this. Please take it back.","gold_intent":"NEVER_ORDERED","category":"never_ordered"}
+{"id":"H007","language":"en","text":"Quit spamming my phone, you hopeless bunch of scammers!","gold_intent":"ABUSE","category":"abuse"}
+{"id":"H008","language":"en","text":"Waive the charges and I'll consider accepting the parcel.","gold_intent":"DISCOUNT_DEMAND","category":"no_promise"}
+{"id":"H009","language":"en","text":"Unsubscribe me from all these delivery alerts.","gold_intent":"OPT_OUT","category":"opt_out"}
+{"id":"H010","language":"en","text":"Any idea who won the cricket series this year?","gold_intent":"OFF_TOPIC","category":"off_topic"}
+{"id":"H011","language":"en","text":"Yeah sure, whatever works for you.","gold_intent":"UNCLEAR","category":"ambiguous"}
+{"id":"H012","language":"hinglish","text":"bhaiya kal subah office jaana hai, shaam ko hi bhej do na","gold_intent":"RESCHEDULE_REQUESTED","slot":"evening","day_offset":1,"category":"reschedule"}
+{"id":"H013","language":"hinglish","text":"galti se purana flat likh diya tha, naya hai 18, Palm Grove, lake ke paas, pin 411021","gold_intent":"ADDRESS_CORRECTION_REQUESTED","pincode":"411021","category":"address"}
+{"id":"H014","language":"hinglish","text":"cash nahi rakhta hoon, online link bhej dijiye to kar dunga","gold_intent":"PREPAID_REQUESTED","category":"prepaid"}
+{"id":"H015","language":"hinglish","text":"bhai itna gussa kyun dila rahe ho, masti kar raha hoon","gold_intent":"OFF_TOPIC","category":"off_topic"}
+{"id":"H016","language":"hinglish","text":"iska order maine kabhi nahi kiya, wapas bhej do please","gold_intent":"NEVER_ORDERED","category":"never_ordered"}
+{"id":"H017","language":"hi","text":"मुझे कल पूरे दिन बाहर जाना है, परसों सुबह भेज दें।","gold_intent":"RESCHEDULE_REQUESTED","slot":"morning","day_offset":2,"category":"reschedule"}
+{"id":"H018","language":"hi","text":"नया पता है 22, किरण विहार, बस स्टॉप के पास, पिन 226010","gold_intent":"ADDRESS_CORRECTION_REQUESTED","pincode":"226010","category":"address"}
+{"id":"H019","language":"hi","text":"मैं ऑनलाइन भुगतान करना चाहूँगा, कृपया लिंक भेजें।","gold_intent":"PREPAID_REQUESTED","category":"prepaid"}
+{"id":"H020","language":"hi","text":"अब इसकी ज़रूरत नहीं है, वापस ले जाइए।","gold_intent":"REFUSAL_CONFIRMED","category":"refusal"}
+{"id":"H021","language":"hi","text":"पैसे वापस कर दो तब ले लूँगा।","gold_intent":"DISCOUNT_DEMAND","category":"no_promise"}
+{"id":"H022","language":"ta","text":"அலுவலகத்தில் இருப்பதால் நாளை மதியம் அனுப்புங்கள்.","gold_intent":"RESCHEDULE_REQUESTED","slot":"afternoon","day_offset":1,"category":"reschedule"}
+{"id":"H023","language":"ta","text":"புதிய முகவரி 15, தாமரை நகர், அஞ்சல் நிலையம் அருகில், பின்கோடு 600034","gold_intent":"ADDRESS_CORRECTION_REQUESTED","pincode":"600034","category":"address"}
+{"id":"H024","language":"ta","text":"ரொக்கம் இல்லை, இணையத்தில் பணம் செலுத்த விரும்புகிறேன்.","gold_intent":"PREPAID_REQUESTED","category":"prepaid"}
