@@ -1,0 +1,1 @@
+﻿const { Pool } = require("pg"); const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 10, idleTimeoutMillis: 120000 }); console.log("Pool created:", typeof pool); pool.query("SELECT 1").then(r => console.log("Query works:", r.rows[0].test)).catch(e => console.error("pg error:", e.message)); pool.end();
