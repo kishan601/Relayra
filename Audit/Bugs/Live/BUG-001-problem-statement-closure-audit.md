@@ -50,7 +50,7 @@ Evidence tiers (kept strictly separate): **implemented** (source inspection), **
 - Limitations: automatic polling/webhook ingestion is **not active by default** (`POLL_NDR_MINUTES=0`, webhook registration needs `PUBLIC_BASE_URL` + `TMS_API_KEY`); manual `POST /api/admin/poll` works. Not a defect in the TMS client, but an operational gap (GAP M2-01).
 
 ### M3 — Multilingual conversational agent
-- **Classification: PARTIAL** (core satisfied; two verified limitations).
+- **Classification: CLOSED WITH DOCUMENTED LIMITATIONS** (owner correction, 2026-12-22; see §13). The mandatory M3 behaviours are verified (300/300 pilot eval, live TMS across EN/HI/Hinglish/TA, native-script replies, deterministic-first safeguards, one reminder per G03). Held-out generalisation beyond the pilot dataset is a separate, deferred evaluation (G04) and is **not** an M3 blocker.
 - Sources: `src/llm/{deterministic,openai-compatible,nvidia,lmstudio,reasoning,router,provider-store}.ts`, `src/lib/templates.ts`, `src/services/conversations.ts`.
 - Behaviour: 5 reason-specific opening messages; EN/HI/Hinglish/TA detection and native-script templates; structured outcomes (slot, address + landmark + pincode, prepaid, refusal/never-ordered); confirmation before write; one reminder (`sendReminder` + ticker); polite close on abuse; STOP opt-out.
 - Evidence tiers: automated-test verified (`npm run checks` 43/43; `npm run eval` 300/300 — en 94, hi 69, hinglish 88, ta 49); integration verified (evaluator API on simulator); **live-system verified** (real TMS 6/6 across hinglish/hi/en/ta; live NVIDIA NIM 18/18 representative; live LM Studio `qwen/qwen3-vl-4b` 12/13); browser verified (customer chat Hinglish flow in E2E 16/16).
@@ -262,6 +262,16 @@ TypeScript + Vite build PASS. Commits: `36f1106`, `f393025`, `2b56321`.
 - **G10:** shipment timeline **CLOSED**; final-delivery outcome limitation (TMS sandbox) preserved.
 
 Updated matrix: M1, M2, M4, M5, M6, evaluator contract, G2, bonus pincode/hi+ta = CLOSED ·
-M3 = PARTIAL (G04 deferred) · G1 = PARTIAL (live pricing owner-dependent) · voice = DEFERRED.
+M3 = CLOSED WITH DOCUMENTED LIMITATIONS · G1 = PARTIAL (live pricing owner-dependent) · voice = DEFERRED.
 
 **Batch 2 verdict: CLOSED WITH LIMITATIONS.** Batch 3 is not started.
+
+### Owner correction (2026-12-22, recorded after review)
+M3's classification is superseded by this note: **CLOSED WITH DOCUMENTED LIMITATIONS**, not PARTIAL.
+The mandatory M3 behaviours are verified (correct per-reason conversations, customer-language replies,
+structured outcomes, confirmation before write, one reminder, polite refusal/abuse handling; 300/300 pilot
+evaluation; live TMS across English/Hindi/Hinglish/Tamil; native-script replies; deterministic-first
+safeguards). The 24-example held-out set is additional model-quality evidence only; generalisation against
+unseen phrasings is not itself an explicit M3 deliverable and is therefore tracked separately as
+**G04 DEFERRED: additional held-out language-generalisation evaluation, including LM Studio verification**.
+This removes the last classification inconsistency in the register; no application code was changed for it.
