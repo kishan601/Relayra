@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
 
 /**
  * AES-256-GCM encryption for sensitive values at rest (e.g. TMS API keys).
@@ -12,9 +12,22 @@ const PREFIX = 'enc:v1:';
  * original salt so existing TMS ciphertexts remain decryptable; other contexts
  * (e.g. 'ai-provider') derive an independent key from the same APP_SECRET.
  */
+const MAX_DERIVED_KEYS = 16;
+const derivedKeyCache = new Map<string, Buffer>();
+
 function deriveKey(secret: string, context = 'tms'): Buffer {
+  const cacheKey = createHash('sha256').update(context).update('\0').update(secret).digest('hex');
+  const cached = derivedKeyCache.get(cacheKey);
+  if (cached) return Buffer.from(cached);
+
   const salt = context === 'tms' ? 'relayra-at-rest' : `relayra-at-rest:${context}`;
-  return scryptSync(secret, salt, 32);
+  const key = scryptSync(secret, salt, 32);
+  if (derivedKeyCache.size >= MAX_DERIVED_KEYS) {
+    const oldest = derivedKeyCache.keys().next().value;
+    if (oldest !== undefined) derivedKeyCache.delete(oldest);
+  }
+  derivedKeyCache.set(cacheKey, Buffer.from(key));
+  return key;
 }
 
 export function encryptSecret(plain: string, secret: string, context = 'tms'): string {
