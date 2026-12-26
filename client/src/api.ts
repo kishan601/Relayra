@@ -8,7 +8,8 @@ export interface ConversationSummary {
 export interface ChatMessage { id?: string; role: 'customer' | 'agent' | 'operator'; text: string; at: number }
 export interface OperationRow {
   id: string; type: string; status: string; attempts: number; idempotencyKey: string;
-  payload: Record<string, unknown>; lastError: string | null; createdAt: number;
+  payload: Record<string, unknown>; lastError: string | null; externalStatus: string | null;
+  createdAt: number; updatedAt: number;
 }
 export interface TimelineRow { id: string; event: string; detail: string; at: number }
 

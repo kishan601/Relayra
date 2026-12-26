@@ -20,6 +20,24 @@ const STATE_STYLE: Record<string, string> = {
   UNRESPONSIVE: 'bg-purple-100 text-purple-800',
 };
 
+const OP_STATUS_STYLE: Record<string, string> = {
+  SUCCEEDED: 'bg-emerald-100 text-emerald-800',
+  FAILED: 'bg-rose-100 text-rose-800',
+  UNKNOWN: 'bg-amber-100 text-amber-800',
+  RECONCILIATION_REQUIRED: 'bg-amber-100 text-amber-900',
+  IN_PROGRESS: 'bg-sky-100 text-sky-800',
+  PENDING: 'bg-slate-100 text-slate-700',
+};
+
+function fmtTimestamp(ts: number) {
+  return new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' });
+}
+function fmtPayload(payload: Record<string, unknown>) {
+  return Object.entries(payload || {})
+    .map(([k, v]) => `${k.replaceAll('_', ' ')}: ${typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v)}`)
+    .join(' · ');
+}
+
 function timeAgo(ts: number) {
   const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (s < 60) return `${s}s ago`;
@@ -219,8 +237,8 @@ function OpsConsole({ operator, goCustomer }: { operator: string; goCustomer: (i
         <span className="ml-auto text-xs text-slate-400">{convs.length} case(s)</span>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-5">
-        <section className="flex min-w-0 flex-col overflow-hidden rounded-xl bg-white shadow-sm lg:col-span-3">
+      <div className="grid gap-4 lg:grid-cols-5 lg:grid-rows-[auto_1fr]">
+        <section className="flex min-w-0 flex-col overflow-hidden rounded-xl bg-white shadow-sm lg:col-span-3 lg:row-start-1">
           <div className="max-h-[460px] overflow-auto">
             <table className="w-full min-w-[900px] text-left text-sm">
               <thead className="sticky top-0 z-10 border-b bg-slate-50 text-xs uppercase text-slate-500">
@@ -267,7 +285,7 @@ function OpsConsole({ operator, goCustomer }: { operator: string; goCustomer: (i
           />
         </section>
 
-        <section className="rounded-xl bg-white p-4 shadow-sm lg:col-span-2">
+        <section className="min-w-0 rounded-xl bg-white p-4 shadow-sm lg:col-span-2 lg:row-span-2 lg:row-start-1">
           {!detail ? (
             <p className="text-sm text-slate-400">Select a case to see its conversation, validated pending action, TMS operations and timeline.</p>
           ) : (
@@ -283,17 +301,17 @@ function OpsConsole({ operator, goCustomer }: { operator: string; goCustomer: (i
             />
           )}
         </section>
-      </div>
 
-      <section className="mt-5 rounded-xl bg-white p-4 shadow-sm">
-        <h2 className="mb-2 font-semibold">Walkthrough (2 minutes)</h2>
-        <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-600">
-          <li>Open the <b>Customer Chat</b> tab, create a demo NDR (e.g. <i>Customer not reachable</i>, Hinglish), and send: <i>“Main ghar pe nahi tha, parso subah theek hai”</i>.</li>
-          <li>Relayra summarises the validated re-attempt and asks for confirmation — nothing is written to the TMS yet.</li>
-          <li>Reply <i>“Haan sahi hai”</i>: Relayra executes one idempotent TMS write, verifies it, and only then confirms to the customer.</li>
-          <li>Back here, the case shows <b>Resolved</b>, the operation ledger entry, and the full timeline. Try STOP, a wrong pincode, or human takeover to see the safety paths.</li>
-        </ol>
-      </section>
+        <section className="min-w-0 rounded-xl bg-white p-4 shadow-sm lg:col-span-3 lg:row-start-2 lg:self-start">
+          <h2 className="mb-2 font-semibold">Walkthrough (2 minutes)</h2>
+          <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-600">
+            <li>Open the <b>Customer Chat</b> tab, create a demo NDR (e.g. <i>Customer not reachable</i>, Hinglish), and send: <i>“Main ghar pe nahi tha, parso subah theek hai”</i>.</li>
+            <li>Relayra summarises the validated re-attempt and asks for confirmation — nothing is written to the TMS yet.</li>
+            <li>Reply <i>“Haan sahi hai”</i>: Relayra executes one idempotent TMS write, verifies it, and only then confirms to the customer.</li>
+            <li>Back here, the case shows <b>Resolved</b>, the operation ledger entry, and the full timeline. Try STOP, a wrong pincode, or human takeover to see the safety paths.</li>
+          </ol>
+        </section>
+      </div>
     </main>
   );
 }
@@ -351,17 +369,53 @@ function ConversationDetail({ detail, operator, busy, manualText, setManualText,
         <button disabled={busy} onClick={onSendManual} className="rounded-md bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-800">Send</button>
       </div>
 
-      <h4 className="mb-1 text-sm font-semibold">TMS operations (ledger)</h4>
-      <div className="mb-3 space-y-1">
-        {ops.map((o) => (
-          <div key={o.id} className="rounded-md border px-2.5 py-1.5 text-xs">
-            <span className="font-semibold">{o.type.replaceAll('_', ' ')}</span>{' '}
-            <span className={`rounded-full px-1.5 py-0.5 font-medium ${o.status === 'SUCCEEDED' ? 'bg-emerald-100 text-emerald-800' : o.status === 'FAILED' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'}`}>{o.status}</span>{' '}
-            attempts {o.attempts} · <span className="font-mono text-slate-400">{o.idempotencyKey.slice(0, 18)}…</span>
-            <div className="text-slate-500">{JSON.stringify(o.payload)}{o.lastError ? ` · error: ${o.lastError}` : ''}</div>
+      <div className="mb-3">
+        <div className="mb-1 flex items-center gap-2">
+          <h4 className="text-sm font-semibold">TMS operations (ledger)</h4>
+          <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">{ops.length}</span>
+        </div>
+        {ops.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-slate-200 px-3 py-4 text-center text-xs text-slate-400">No TMS writes for this case.</p>
+        ) : (
+          <div className="max-h-[220px] overflow-auto rounded-lg border border-slate-200 bg-white">
+            <table className="w-full min-w-[440px] text-left text-xs">
+              <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="whitespace-nowrap px-2 py-1.5 font-medium">Time</th>
+                  <th className="px-2 py-1.5 font-medium">Operation</th>
+                  <th className="whitespace-nowrap px-2 py-1.5 font-medium">Status</th>
+                  <th className="whitespace-nowrap px-2 py-1.5 text-right font-medium">Tries</th>
+                  <th className="px-2 py-1.5 font-medium">Reference / detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ops.map((o) => {
+                  const payloadText = fmtPayload(o.payload);
+                  const when = Number(o.createdAt);
+                  const timeTitle = fmtTimestamp(when) + (o.updatedAt && o.updatedAt !== when ? ` · updated ${fmtTimestamp(o.updatedAt)}` : '');
+                  return (
+                    <tr key={o.id} className="border-b align-top last:border-b-0">
+                      <td className="whitespace-nowrap px-2 py-1.5 text-slate-500" title={timeTitle}>{fmtTime(when)}</td>
+                      <td className="px-2 py-1.5">
+                        <div className="font-semibold text-slate-800">{o.type.replaceAll('_', ' ')}</div>
+                        {payloadText && <div className="mt-0.5 break-words text-[11px] text-slate-500" title={JSON.stringify(o.payload)}>{payloadText}</div>}
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-1.5">
+                        <span className={`inline-block whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${OP_STATUS_STYLE[o.status] || 'bg-slate-100 text-slate-700'}`}>{o.status.replaceAll('_', ' ')}</span>
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono text-slate-600">{o.attempts}</td>
+                      <td className="max-w-[150px] px-2 py-1.5">
+                        <div className="truncate font-mono text-[10px] text-slate-400" title={o.idempotencyKey}>{o.idempotencyKey}</div>
+                        {o.externalStatus && <div className="mt-0.5 text-[10px] text-slate-500" title={o.externalStatus}>TMS: {o.externalStatus.replaceAll('_', ' ')}</div>}
+                        {o.lastError && <div className="mt-0.5 break-words text-[10px] text-rose-700" title={o.lastError}>{o.lastError}</div>}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-        ))}
-        {ops.length === 0 && <p className="text-xs text-slate-400">No TMS writes for this case.</p>}
+        )}
       </div>
 
       <h4 className="mb-1 text-sm font-semibold">Shipment timeline</h4>
