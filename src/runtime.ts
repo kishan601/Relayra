@@ -31,7 +31,7 @@ export function defaultConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     tmsApiKey: '',
     nvidiaApiKey: '',
     nvidiaBaseUrl: 'https://integrate.api.nvidia.com/v1',
-    nvidiaModel: 'nvidia/nemotron-3-ultra-550b-a55b',
+    nvidiaModel: 'nvidia/nemotron-3.5-lightning-30b-a3b',
     nvidiaFallbackModel: 'qwen/qwen4-35b-a3b',
     llmProvider: 'deterministic',
     llmTimeoutMs: 20000,

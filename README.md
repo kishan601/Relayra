@@ -103,7 +103,7 @@ See [docs/architecture.md](docs/architecture.md) for the detailed component and 
 | **Data** | PostgreSQL / Neon (pooled + direct endpoints), generated migrations in `drizzle/` |
 | **Client** | React · TypeScript · Vite · Tailwind CSS |
 | **Security** | AES-256-GCM at rest · bounded `scrypt` derived-key reuse · PII masking · SSRF allow-lists · `OPS_API_TOKEN` |
-| **AI** | NVIDIA NIM (`nvidia/nemotron-3-ultra-550b-a55b` + fallback) · OpenAI-compatible provider profiles · deterministic multilingual parser |
+| **AI** | NVIDIA NIM (`nvidia/nemotron-3.5-lightning-30b-a3b` + fallback) · OpenAI-compatible provider profiles · deterministic multilingual parser |
 | **Verification** | Vitest · `scripts/checks.ts` · Playwright browser E2E · 300-case eval harness · Neon persistence & live TMS probes |
 
 ---
@@ -184,7 +184,7 @@ docker compose up --build
 | `TMS_API_KEY` | — | Server key for polling/webhooks (evaluator sends its own per conversation) |
 | `NVIDIA_API_KEY` | — | Bearer token for NIM |
 | `NVIDIA_BASE_URL` | `https://integrate.api.nvidia.com/v1` | OpenAI-compatible |
-| `NVIDIA_MODEL` | `nvidia/nemotron-3-ultra-550b-a55b` | Mandated model (see note below) |
+| `NVIDIA_MODEL` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Current default (see note below) |
 | `NVIDIA_FALLBACK_MODEL` | `qwen/qwen4-35b-a3b` | Used only if the primary model is unavailable for the account |
 | `LLM_PROVIDER` | `nvidia` | `nvidia` \| `deterministic` \| `mock` |
 | `DATABASE_URL` | — | Postgres/Neon (Drizzle), pooled connection string for the app |
@@ -200,11 +200,13 @@ docker compose up --build
 | `OPS_API_TOKEN` | — | Protects `/api/admin/brands` and AI provider management |
 | `PUBLIC_BASE_URL` | — | Webhook registration base URL |
 
-> **NVIDIA model note (verified 2026-12-22):** `nvidia/nemotron-3-ultra-550b-a55b`
-> is listed by `GET /v1/models`, but chat completions return
-> `404 Function '…' not found for account …` for the provided key. Relayra
-> therefore (1) defaults to the mandated model, (2) circuit-breaks to
-> `NVIDIA_FALLBACK_MODEL` on that 404, and (3) always has a deterministic
+> **NVIDIA model note (updated 2026-12-26):** the default `NVIDIA_MODEL` is now
+> `nvidia/nemotron-3.5-lightning-30b-a3b` (owner-selected). Historically, the
+> competition-mandated `nvidia/nemotron-3-ultra-550b-a55b` was listed by
+> `GET /v1/models`, but chat completions returned
+> `404 Function '…' not found for account …` for the provided key (verified
+> 2026-12-22). Relayra (1) defaults to `NVIDIA_MODEL`, (2) circuit-breaks to
+> `NVIDIA_FALLBACK_MODEL` on a 404, and (3) always has a deterministic
 > multilingual parser as final fallback. Reasoning is validated (Zod +
 > bounded repair) and **never executes TMS writes itself**.
 

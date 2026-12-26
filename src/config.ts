@@ -56,7 +56,7 @@ export function loadConfig(): AppConfig {
     tmsApiKey: process.env.TMS_API_KEY || '',
     nvidiaApiKey: process.env.NVIDIA_API_KEY || '',
     nvidiaBaseUrl: (process.env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').replace(/\/+$/, ''),
-    nvidiaModel: process.env.NVIDIA_MODEL || 'nvidia/nemotron-3-ultra-550b-a55b',
+    nvidiaModel: process.env.NVIDIA_MODEL || 'nvidia/nemotron-3.5-lightning-30b-a3b',
     nvidiaFallbackModel: process.env.NVIDIA_FALLBACK_MODEL || 'qwen/qwen4-35b-a3b',
     llmProvider: (['nvidia', 'deterministic', 'mock'].includes(process.env.LLM_PROVIDER || '')
       ? (process.env.LLM_PROVIDER as AppConfig['llmProvider'])

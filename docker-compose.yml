@@ -9,7 +9,7 @@ services:
       TMS_BASE_URL: https://d2fx6o52qv8n2b.cloudfront.net
       TMS_API_KEY: ${TMS_API_KEY:-}
       NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
-      NVIDIA_MODEL: nvidia/nemotron-3-ultra-550b-a55b
+      NVIDIA_MODEL: nvidia/nemotron-3.5-lightning-30b-a3b
       LLM_PROVIDER: nvidia
       DATABASE_URL: postgres://relayra:relayra@db:5432/relayra
       APP_SECRET: ${APP_SECRET:-dev-only-change-me}
