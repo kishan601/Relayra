@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, getOpsToken, setOpsToken, type ChatMessage, type ConversationSummary, type OperationRow, type TimelineRow } from './api.js';
 import ProvidersSettings from './settings/ProvidersSettings.js';
 import BrandSettings from './settings/BrandSettings.js';
+import { TablePagination, useTablePagination } from './components/TablePagination.js';
 
 const REASONS = ['', 'CUSTOMER_NOT_REACHABLE', 'ADDRESS_ISSUE', 'FUTURE_DELIVERY_REQUESTED', 'CUSTOMER_REFUSED', 'COD_NOT_READY'];
 const STATES = ['', 'OPEN', 'COLLECTING', 'AWAITING_CONFIRMATION', 'RESOLVED', 'RTO_CONFIRMED', 'OPTED_OUT', 'CLOSED_POLITE', 'HUMAN_HANDOFF', 'UNRESPONSIVE'];
@@ -69,7 +70,7 @@ export default function App() {
               <button onClick={() => setSettingsTab('brands')} className={`rounded px-2.5 py-1 font-medium ${settingsTab === 'brands' ? 'bg-white text-emerald-900' : 'text-emerald-100'}`}>Brands</button>
             </div>
           )}
-          <div className="ml-auto flex items-center gap-3 text-xs">
+          <div className="ml-auto flex min-w-0 flex-wrap items-center gap-3 text-xs">
             {health && (
               <span className="rounded-full bg-emerald-800 px-2.5 py-1">
                 {health.tmsKind === 'simulator' ? 'TMS: simulator' : 'TMS: competition'} · store: {health.storeKind}
@@ -106,6 +107,7 @@ function OpsConsole({ operator, goCustomer }: { operator: string; goCustomer: (i
   const [manualText, setManualText] = useState('');
   const [filters, setFilters] = useState({ reason: '', state: '', language: '', human: false, search: '' });
   const [busy, setBusy] = useState(false);
+  const pagination = useTablePagination(convs, JSON.stringify(filters));
 
   // Guards against overlapping background polls (a slow DB request must not pile up more).
   const listInFlight = useRef(false);
@@ -218,37 +220,51 @@ function OpsConsole({ operator, goCustomer }: { operator: string; goCustomer: (i
       </div>
 
       <div className="grid gap-4 lg:grid-cols-5">
-        <section className="overflow-hidden rounded-xl bg-white shadow-sm lg:col-span-3">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500">
-              <tr>
-                <th className="px-3 py-2">AWB</th><th className="px-3 py-2">Brand</th><th className="px-3 py-2">Reason</th>
-                <th className="px-3 py-2">Shipment</th><th className="px-3 py-2">Conversation</th><th className="px-3 py-2">Lang</th>
-                <th className="px-3 py-2">Intent</th><th className="px-3 py-2">Owner</th><th className="px-3 py-2">Updated</th>
-              </tr>
-            </thead>
-            <tbody>
-              {convs.map((c) => (
-                <tr key={c.id} onClick={() => setSelectedId(c.id)}
-                  className={`cursor-pointer border-b hover:bg-emerald-50 ${selectedId === c.id ? 'bg-emerald-50' : ''}`}>
-                  <td className="px-3 py-2 font-mono text-xs">{c.awb}</td>
-                  <td className="px-3 py-2">{c.brand}</td>
-                  <td className="px-3 py-2 text-xs">{c.reasonCode.replaceAll('_', ' ')}</td>
-                  <td className="px-3 py-2 text-xs">{c.shipmentStatus || '—'}</td>
-                  <td className="px-3 py-2"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${STATE_STYLE[c.state] || 'bg-slate-100'}`}>{c.state.replaceAll('_', ' ')}</span></td>
-                  <td className="px-3 py-2 text-xs uppercase">{c.language}</td>
-                  <td className="px-3 py-2 text-xs">{c.lastInterpretation?.intent.replaceAll('_', ' ') || '—'}</td>
-                  <td className="px-3 py-2 text-xs">{c.owner || '—'}</td>
-                  <td className="px-3 py-2 text-xs text-slate-400">{timeAgo(c.updatedAt)}</td>
+        <section className="flex min-w-0 flex-col overflow-hidden rounded-xl bg-white shadow-sm lg:col-span-3">
+          <div className="max-h-[460px] overflow-auto">
+            <table className="w-full min-w-[900px] text-left text-sm">
+              <thead className="sticky top-0 z-10 border-b bg-slate-50 text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="whitespace-nowrap px-3 py-2">AWB</th><th className="whitespace-nowrap px-3 py-2">Brand</th><th className="whitespace-nowrap px-3 py-2">Reason</th>
+                  <th className="whitespace-nowrap px-3 py-2">Shipment</th><th className="whitespace-nowrap px-3 py-2">Conversation</th><th className="whitespace-nowrap px-3 py-2">Lang</th>
+                  <th className="whitespace-nowrap px-3 py-2">Intent</th><th className="whitespace-nowrap px-3 py-2">Owner</th><th className="whitespace-nowrap px-3 py-2">Updated</th>
                 </tr>
-              ))}
-              {convs.length === 0 && (
-                <tr><td colSpan={9} className="px-3 py-8 text-center text-slate-400">
-                  No cases yet. Use the Customer Chat tab to create a demo NDR, or poll the TMS.
-                </td></tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {pagination.pageRows.map((c) => (
+                  <tr key={c.id} onClick={() => setSelectedId(c.id)}
+                    className={`cursor-pointer border-b hover:bg-emerald-50 ${selectedId === c.id ? 'bg-emerald-50' : ''}`}>
+                    <td className="px-3 py-2 font-mono text-xs">{c.awb}</td>
+                    <td className="px-3 py-2">{c.brand}</td>
+                    <td className="px-3 py-2 text-xs">{c.reasonCode.replaceAll('_', ' ')}</td>
+                    <td className="px-3 py-2 text-xs">{c.shipmentStatus || '—'}</td>
+                    <td className="px-3 py-2"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${STATE_STYLE[c.state] || 'bg-slate-100'}`}>{c.state.replaceAll('_', ' ')}</span></td>
+                    <td className="px-3 py-2 text-xs uppercase">{c.language}</td>
+                    <td className="px-3 py-2 text-xs">{c.lastInterpretation?.intent.replaceAll('_', ' ') || '—'}</td>
+                    <td className="px-3 py-2 text-xs">{c.owner || '—'}</td>
+                    <td className="px-3 py-2 text-xs text-slate-400">{timeAgo(c.updatedAt)}</td>
+                  </tr>
+                ))}
+                {convs.length === 0 && (
+                  <tr><td colSpan={9} className="px-3 py-8 text-center text-slate-400">
+                    No cases yet. Use the Customer Chat tab to create a demo NDR, or poll the TMS.
+                  </td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          <TablePagination
+            page={pagination.page}
+            pageSize={pagination.pageSize}
+            total={pagination.total}
+            totalPages={pagination.totalPages}
+            rangeStart={pagination.rangeStart}
+            rangeEnd={pagination.rangeEnd}
+            canPrevious={pagination.canPrevious}
+            canNext={pagination.canNext}
+            onPageChange={pagination.setPage}
+            onPageSizeChange={pagination.setPageSize}
+          />
         </section>
 
         <section className="rounded-xl bg-white p-4 shadow-sm lg:col-span-2">
