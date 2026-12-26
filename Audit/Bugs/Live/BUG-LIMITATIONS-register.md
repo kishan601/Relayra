@@ -1,10 +1,10 @@
 # BUG-LIMITATIONS-register.md — Canonical Live Status & Superseded Audits Register
 
-**Last Updated:** 2026-12-25  
+**Last Updated:** 2026-12-26  
 **Repository:** `D:\Others\My_Projects\RELAYRA`  
-**Base Commit:** `3ff4f6dcb4568a51d097f183a3d14bd674b246c2`  
+**Base Commit:** `3ff4f6dcb4568a51d097f183a3d14bd674b246c2` · **BDR-002 Implementation Commit:** `506f19fbbefea4bc8bf6b5a12ed229f07984458b`  
 **Purpose:** Single consolidated register replacing 7 superseded/unused audit files previously in `Audit/Bugs/Live/`. All verbatim originals remain preserved in Git history at commit `3ff4f6d` (see §5).  
-**Active Proposal (NOT superseded — kept separate):** [BDR-002-encryption-performance-remediation.md](file:///d:/Others/My_Projects/RELAYRA/Audit/Bugs/Live/BDR-002-encryption-performance-remediation.md).
+**Active Remediation Audit (kept separate):** [BDR-002-encryption-performance-remediation.md](file:///d:/Others/My_Projects/RELAYRA/Audit/Bugs/Live/BDR-002-encryption-performance-remediation.md).
 
 ---
 
@@ -12,7 +12,7 @@
 
 | ID / Area | Classification | Active Blocker? | Summary |
 |---|---|---|---|
-| **BDR-002 / Recurring API Latency (2.5–10.6 s)** | **OPEN — PROPOSAL READY** | No (competition-ready); high Ops Console impact | Root cause **verified** as synchronous per-row `scryptSync` inside `src/lib/crypto.ts` (NOT Neon connection churn, NOT AI reasoning). See `BDR-002-encryption-performance-remediation.md`. |
+| **BDR-002 / Recurring API Latency (2.5–10.6 s)** | **IMPLEMENTED — VERIFIED WITH DOCUMENTED LIMITATIONS** (`506f19f`) | No | Option A bounded derived-key reuse implemented in `src/lib/crypto.ts`; root cause **verified** as synchronous per-row `scryptSync` (NOT Neon connection churn, NOT AI reasoning). Compiled-app benchmark: derivations `2,504 → 0`; conversations `7,045 → 2,574 ms`, metrics `3,799 → 2,411 ms`, shipments `3,706 → 1,530 ms`, burst `6,502 → 1,748 ms`, event-loop max `2,888 → 18 ms`. See `BDR-002-encryption-performance-remediation.md` §13. |
 | **Neon pool idle timeout (`f3083c4`)** | **VERIFIED & RETAINED** | No | `idleTimeoutMillis: 120_000` retains connections cleanly across 12 s & 24 s idle gaps (`removes=0`, same backend PID). Behavior >24 s idle is unverified. |
 | **Phase 08 — Cross-instance concurrency** | **CLOSED / PASSED** | No | Conditional `UPDATE` row-level lease (`lease_owner`, `lease_until`, 120 s TTL) added in `ff806ba` before the Phase 08 audit was written. Advisory locks were never used. |
 | **G04 — LM Studio held-out language eval** | **DEFERRED (Owner/Env)** | No | 24-case baseline preserved (det 12/24, NIM 18/24, combined 20/24). LM Studio not installed/running on port `1234`. |
@@ -26,9 +26,9 @@
 
 ---
 
-## 2. Active Open Workstream — BDR-002 (API Latency / `scryptSync`)
+## 2. Closed Workstream — BDR-002 (API Latency / `scryptSync`)
 
-**Authoritative document:** `Audit/Bugs/Live/BDR-002-encryption-performance-remediation.md` (PROPOSAL ONLY — NOT IMPLEMENTED).
+**Authoritative document:** `Audit/Bugs/Live/BDR-002-encryption-performance-remediation.md` (IMPLEMENTED in commit `506f19f`, 2026-12-26; verification results in §13).
 
 ### Corrections to Earlier Superseded Audits
 Both `BUG-001-phase15-db-latency.md` and the prior draft of `BUG-LIMITATIONS-register.md` contained incorrect claims (and the prior draft of this register also contained corrupted/garbled text). Record of corrections:
@@ -47,6 +47,12 @@ Both `BUG-001-phase15-db-latency.md` and the prior draft of `BUG-LIMITATIONS-reg
    - `idleTimeoutMillis: 120_000` was applied in commit **`f3083c4`**, not `3aa1306` (`3aa1306` is the startup banner).
    - `GET /api/health` is 0.5–1.5 ms only when `LLM_PROVIDER=deterministic`; under the code default `LLM_PROVIDER=nvidia`, it awaits `router.describe()` (1 DB query, ~253 ms warm).
 7. **Separate follow-up (not in BDR-002):** `GET /api/conversations`, `GET /api/metrics`, `GET /api/shipments`, `GET /api/conversations/:id`, and `runReminderTick()` never use `tmsApiKey`; omitting it via SQL projection can be scheduled separately.
+
+### 2.8 Post-Implementation Verification (2026-12-26, commit `506f19f`)
+- **Change:** `src/lib/crypto.ts` only — bounded `Map` (max 16) keyed by `SHA-256(context + '\0' + secret)` inside `deriveKey()`, returning defensive `Buffer` copies; synchronous API, `enc:v1:` format, salts and context isolation unchanged.
+- **Security / compatibility:** 13/13 checks PASS against actual compiled `dist/lib/crypto.js`; all **78/78** live Neon `enc:v1:` rows decrypt identically to pre-change baseline (SHA-256 match, no plaintext logged).
+- **Actual compiled-app A/B benchmark** (real `dist/` vs compiled pre-change `dist/` copy, identical Neon conditions and 78 rows): derivations `2,504 → 0`; `GET /api/conversations` median/p95 `7,045.0 / 10,016.7 → 2,574.2 / 3,842.1 ms`; `GET /api/metrics` `3,798.9 / 4,430.8 → 2,411.0 / 3,281.3 ms`; `GET /api/shipments` `3,705.5 / 4,196.7 → 1,529.9 / 2,292.4 ms`; Ops Console burst wall `6,501.7 / 10,806.2 → 1,748.3 / 2,335.8 ms`; event-loop max `2,887.8 → 18.1 ms`; pool `connects/removes/errors` `1/1/0 → 0/0/0`; end heap `18.0 → 18.6 MB`. Absolute latencies were higher than the §2.5 window due to elevated Neon RTT; the A/B isolation is valid.
+- **Regression status (NOT complete verification):** `npm run typecheck`, `npm run build`, `npm run eval` (300/300) and `scripts/ingestion-lifecycle-check.mjs` (7/7) PASS. `npm test` 33/36 and `npm run checks` abort on **pre-existing date-dependent simulator failures** (Saturday 26 Dec 2026 → "tomorrow" = Sunday, no delivery slot), reproduced identically on pre-change crypto; a date-adjusted temp copy of `checks.ts` passed 41 checks including P14 credential encryption/purpose separation before another pre-existing date-dependent assertion. `scripts/persistence-check.mjs`, `scripts/live-tms-check.mjs` and `scripts/multi-instance-check.mjs` remain **BLOCKED** by missing `TMS_API_KEY` (live TMS 401). No regressions attributable to BDR-002 were observed.
 
 ---
 
@@ -168,7 +174,7 @@ All 7 files below were consolidated into this register and removed from `Audit/B
 
 ## 6. Open Questions & Decisions Pending Owner
 
-1. **BDR-002 approval:** Confirm Option A (bounded `Map` inside `src/lib/crypto.ts`, 1 file) vs Option B (instance-scoped key on `PgStore`/`ProviderRouter`/`ProviderService`, 3–4 files).
+1. **BDR-002:** Option A implemented in `506f19f` and accepted; no approval pending. Remaining optional follow-ups are separate from BDR-002.
 2. **Optional follow-ups (separate from BDR-002):**
    - Omit `tms_api_key` from list/metrics/shipments/reminder SQL projections (`listConversationSummaries()`).
    - Parallelize `GET /api/shipments` queries with `Promise.all`.

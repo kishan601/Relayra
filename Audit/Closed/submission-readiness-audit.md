@@ -131,3 +131,67 @@ No code change is required for submission readiness.
 evidence, runs natively without Docker, and is packaged completely in git. The sole gating item is
 owner publication (public repo URL); G04/G07/G05-rates/Docker remain explicitly deferred or
 owner-dependent and must not be represented as complete.
+
+---
+
+## 14. Final submission-readiness addendum — 2026-12-26 (post-BDR-002 closure)
+
+Dated addendum following documentation commit `985264d` and BDR-002 Option A implementation commit
+`506f19f` (canonical live status: `Audit/Bugs/Live/BUG-LIMITATIONS-register.md`; BDR-002 evidence:
+`Audit/Bugs/Live/BDR-002-encryption-performance-remediation.md` §13). Sections 1–12 above remain
+untouched as the historical readiness record; §11 corrections remain owner-approved documentation-only
+items and were **not** applied during the freeze.
+
+### 14.1 Repository & commit state (FRESH)
+- Documentation commit `985264d6b771fb67fe8c1120071acd52237e19fa` (canonical register + 7 intentional deletions).
+- Implementation commit `506f19fbbefea4bc8bf6b5a12ed229f07984458b` (`src/lib/crypto.ts` + BDR-002 §13).
+- Both commits remain separate; no history rewrite, no unrelated staged files. Only intentionally preserved untracked file: `docs/BD-dr02-enicrytion-key-caching-proposal.md` (rejected original proposal).
+
+### 14.2 Freshly executed checks (2026-12-26)
+| Check | Result |
+|---|---|
+| `npm run build` (compiled server `dist/`) | **PASS** |
+| `npx vite build` in `client/` (production bundle) | **PASS** (20.13 kB CSS, 269.07 kB JS gzip 80.91 kB; non-blocking duplicate `module` key warning in `client/tsconfig.json:4,10`) |
+| Production startup smoke (`node dist/index.js`, memory store, simulator, deterministic, no DB) | **PASS**: `/api/health` `ok:true`, `/` serves built client (200, root div), `/api/metrics` 21 keys, `POST /api/eval/conversations` 200 with `conversation_id`, `POST /api/eval/conversations/{id}/messages` 200 with confirm ask, bad shape 400 |
+| `npm run typecheck` | **PASS** |
+| `npm run eval` (300 pilot conversations) | **PASS 300/300** (en 94, hi 69, hinglish 88, ta 49); generated `docs/eval-results.md` restored to committed contents |
+| `scripts/ingestion-lifecycle-check.mjs` | **PASS 7/7** |
+| BDR-002 security/compatibility harness (actual `dist/lib/crypto.js`, 78/78 live Neon rows) | **PASS 13/13**, SHA-256 decrypted-set equality `f86e2a9cf019b331…` |
+| BDR-002 compiled-app A/B benchmark (real Neon, 78 rows) | **PASS**: derivations `2,504 → 0`; conversations `7,045 / 10,017 → 2,574 / 3,842 ms`; metrics `3,799 / 4,431 → 2,411 / 3,281 ms`; shipments `3,706 / 4,197 → 1,530 / 2,292 ms`; burst `6,502 / 10,806 → 1,748 / 2,336 ms`; event-loop max `2,888 → 18 ms`; pool `errors=0` |
+| README / `.env.example` / Native Node quickstart audit | **FINDINGS (no edits applied)**: README lines 38, 77, 144–151, 160–161 contradict current code (`.env.example` defaults to `competition`/`nvidia`/local Postgres, reminder default 30 min, checks 52/52, Vite/Vitest run natively, `ALLOW_MEMORY_STORE=false` fail-fast); `.env.example` omits `BRAND_CONFIG_JSON` and lists `DATABASE_URL_DIRECT` only as a commented example |
+
+### 14.3 Inherited evidence (not re-run at freeze)
+- M1–M6, evaluator contract, G1–G2, Bonus (pincode, native hi/ta): classifications in register §4.4 from Batch 1/Batch 2 — M1, M2, M4, M5, M6, evaluator contract, G2, bonus pincode/hi+ta **CLOSED**; M3 **CLOSED WITH DOCUMENTED LIMITATIONS**; G1 **PARTIAL** (harness 300/300, live ₹ rates owner-dependent); bonus voice **DEFERRED**.
+- Browser E2E 17/17 on Vite production assets, `npm run checks` 52/52, live competition TMS 6/6, Neon persistence 20/20, multi-instance 8/8, injected-check counts 49/49 (prior dated runs).
+
+### 14.4 Blocked checks (NOT complete regression verification)
+- `npm test`: **33 passed, 3 failed** in `test/flow.test.ts`; pre-existing date-dependent simulator assertions (Saturday 26 Dec 2026 → "tomorrow" = Sunday, no delivery slot), reproduced identically with pre-change crypto via temporary Vitest alias.
+- `npm run checks`: aborts at `scripts/checks.ts:146` on the same pre-existing date-dependent Sunday assertion; reproduced identically with pre-change crypto. A date-adjusted temporary copy (outside the repo) passed 41 checks including `P14 credential encryption: AEAD round-trip + purpose separation` before another pre-existing date-dependent assertion at line 676.
+- `scripts/persistence-check.mjs`, `scripts/live-tms-check.mjs`, `scripts/multi-instance-check.mjs`: **BLOCKED** by missing `TMS_API_KEY` in `.env` (live TMS 401 UNAUTHORIZED).
+- Docker image build/runtime: **OPTIONAL, NOT EXECUTED** (no Docker engine); procedure in `docs/docker-verification.md`.
+
+### 14.5 Final test matrix (freeze state)
+| Area | Status | Provenance |
+|---|---|---|
+| Typecheck + server/client production build | PASS | Fresh |
+| Production startup + evaluator endpoints | PASS | Fresh (simulator/memory smoke) |
+| Eval harness 300/300 | PASS | Fresh |
+| Ingestion lifecycle 7/7 | PASS | Fresh |
+| BDR-002 security 13/13 + compiled benchmark | PASS | Fresh |
+| Vitest unit/API suite | 33/36 (3 pre-existing date-dependent failures) | Fresh + baseline comparison |
+| `scripts/checks.ts` | Aborts at pre-existing date-dependent line 146; 41/41 date-adjusted checks through P14 crypto | Fresh + baseline comparison |
+| Live TMS / persistence / multi-instance scripts | BLOCKED (missing `TMS_API_KEY`) | Fresh |
+| Browser E2E 17/17, live TMS 6/6, persistence 20/20, multi-instance 8/8 | PASS | Inherited |
+| Docker verification | OPTIONAL / NOT EXECUTED | Inherited limitation |
+
+### 14.6 BDR-002 closure status
+**IMPLEMENTED — VERIFIED WITH DOCUMENTED LIMITATIONS** (`506f19f`, Option A). Root cause eliminated, ciphertext compatibility and purpose separation preserved, benchmark improvements measured on the actual compiled app, accepted by owner. No BDR-002 implementation or verification work remains.
+
+### 14.7 Remaining submission blockers & owner actions
+- **Sole gating submission blocker (owner):** no public GitHub remote/URL configured; create public repo from `main` after brief unlock, push, and record the URL (§8, §10).
+- **Owner documentation corrections (§11, non-blocking but recommended before submission):** refresh stale `README.md` results/quickstart/Windows notes and add `BRAND_CONFIG_JSON` (and uncomment `DATABASE_URL_DIRECT`) in `.env.example`.
+- **Owner credentials for full integration re-verification (non-blocking for frozen build):** supply `TMS_API_KEY` to re-run live TMS/persistence/multi-instance checks; optionally supply real NVIDIA INR rates (G05), launch LM Studio for G04, approve/outsource G07 voice, and execute optional Docker verification (G08).
+- **Explicitly deferred / owner-dependent (must not be represented as complete):** G04, G07, G05 live rates, G08 Docker, public repository/deployment URL, and optional BDR-002 follow-ups (`tms_api_key` query projection, `GET /api/health` DB query, parallel `/api/shipments`).
+
+### 14.8 Final readiness verdict
+**READY WITH LIMITATIONS — competition build frozen.** M1–M6 and the evaluator contract are satisfied on executed evidence; BDR-002 is closed with documented limitations; no engineering blocker prevents submission. Complete regression verification is **not** claimed due to the pre-existing date-dependent test failures and credential-blocked live TMS scripts.
