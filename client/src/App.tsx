@@ -33,9 +33,11 @@ function fmtTimestamp(ts: number) {
   return new Date(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' });
 }
 function fmtPayload(payload: Record<string, unknown>) {
-  return Object.entries(payload || {})
+  const entries = Object.entries(payload || {});
+  const shown = entries.slice(0, 2)
     .map(([k, v]) => `${k.replaceAll('_', ' ')}: ${typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v)}`)
     .join(' · ');
+  return entries.length > 2 ? `${shown} · +${entries.length - 2} more` : shown;
 }
 
 function timeAgo(ts: number) {
@@ -398,7 +400,7 @@ function ConversationDetail({ detail, operator, busy, manualText, setManualText,
                       <td className="whitespace-nowrap px-2 py-1.5 text-slate-500" title={timeTitle}>{fmtTime(when)}</td>
                       <td className="px-2 py-1.5">
                         <div className="font-semibold text-slate-800">{o.type.replaceAll('_', ' ')}</div>
-                        {payloadText && <div className="mt-0.5 break-words text-[11px] text-slate-500" title={JSON.stringify(o.payload)}>{payloadText}</div>}
+                        {payloadText && <div className="mt-0.5 line-clamp-2 break-words text-[11px] text-slate-500" title={JSON.stringify(o.payload)}>{payloadText}</div>}
                       </td>
                       <td className="whitespace-nowrap px-2 py-1.5">
                         <span className={`inline-block whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${OP_STATUS_STYLE[o.status] || 'bg-slate-100 text-slate-700'}`}>{o.status.replaceAll('_', ' ')}</span>
@@ -418,17 +420,36 @@ function ConversationDetail({ detail, operator, busy, manualText, setManualText,
         )}
       </div>
 
-      <h4 className="mb-1 text-sm font-semibold">Shipment timeline</h4>
-      <ol className="space-y-1">
-        {tl.map((e) => (
-          <li key={e.id} className="flex gap-2 text-xs">
-            <span className="shrink-0 text-slate-400">{fmtTime(e.at)}</span>
-            <span className="font-medium">{e.event.replaceAll('_', ' ')}</span>
-            <span className="text-slate-500">{e.detail}</span>
-          </li>
-        ))}
-        {tl.length === 0 && <li className="text-xs text-slate-400">No timeline events.</li>}
-      </ol>
+      <div>
+        <div className="mb-1 flex items-center gap-2">
+          <h4 className="text-sm font-semibold">Shipment timeline</h4>
+          <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">{tl.length}</span>
+        </div>
+        {tl.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-slate-200 px-3 py-4 text-center text-xs text-slate-400">No timeline events.</p>
+        ) : (
+          <div className="max-h-[220px] overflow-auto rounded-lg border border-slate-200 bg-white">
+            <table className="w-full min-w-[380px] text-left text-xs">
+              <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="whitespace-nowrap px-2 py-1.5 font-medium">Time</th>
+                  <th className="whitespace-nowrap px-2 py-1.5 font-medium">Event</th>
+                  <th className="px-2 py-1.5 font-medium">Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tl.map((e) => (
+                  <tr key={e.id} className="border-b align-top last:border-b-0">
+                    <td className="whitespace-nowrap px-2 py-1.5 text-slate-500">{fmtTime(e.at)}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 font-medium text-slate-700">{e.event.replaceAll('_', ' ')}</td>
+                    <td className="max-w-[220px] break-words px-2 py-1.5 text-slate-500" title={e.detail}>{e.detail}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
