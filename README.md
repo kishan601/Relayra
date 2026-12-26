@@ -26,20 +26,30 @@ Confirmed live against the competition TMS sandbox (`scripts/live-tms-check.mjs`
 ### Docker (recommended)
 
 ```bash
-cp .env.example .env   # set NVIDIA_API_KEY (and TMS_API_KEY if polling)
+cp .env.example .env   # set DATABASE_URL, APP_SECRET (required in production), NVIDIA_API_KEY, and TMS_API_KEY if polling
 docker compose up --build
 # app: http://localhost:8787   (API + built client; Postgres on 5432)
 ```
 
-### Local development
+### Native Node.js quickstart (no Docker required)
 
 ```bash
 npm install
-cp .env.example .env   # defaults: simulator TMS + deterministic reasoning (offline, no keys needed)
-npm run dev            # http://localhost:8787
+cp .env.example .env
+# For an offline local run without Postgres or external keys, set in .env:
+#   TMS_PROVIDER=simulator
+#   LLM_PROVIDER=deterministic
+#   DATABASE_URL=
+#   ALLOW_MEMORY_STORE=true
+npm run build          # compiles server to dist/
+node dist/index.js     # compiled server -> http://localhost:8787 (API + built client); or npm run dev
 # frontend dev server (optional, proxies /api):
 cd client && npm install && npm run dev   # http://localhost:5173
 ```
+
+`.env.example` defaults to `TMS_PROVIDER=competition`, `LLM_PROVIDER=nvidia`, local Postgres,
+`ALLOW_MEMORY_STORE=false` and `POLL_NDR_MINUTES=0`; for persistent storage set `DATABASE_URL`
+(Neon pooled endpoint) and `APP_SECRET` (`APP_SECRET` is required when `NODE_ENV=production`).
 
 Simulator mode (`TMS_PROVIDER=simulator`) seeds demo NDRs and supports failure
 injection (flaky 5xx / lost response / 429) — the competition provider is used
@@ -74,7 +84,7 @@ key per conversation, which the server uses for that conversation's TMS calls.
 | `APP_SECRET` | — | Encrypts TMS keys at rest (AES-256-GCM). **Required in production**; changing it makes existing encrypted keys unreadable |
 | `ALLOW_MEMORY_STORE` | `false` | Explicit opt-in for the volatile in-memory store (dev/demo only). Without it Relayra refuses to start when the DB is unavailable |
 | `ENABLE_EVAL_API` | `true` | Keep enabled for evaluation |
-| `REMINDER_AFTER_MINUTES` | `120` | One reminder, then hand to ops |
+| `REMINDER_AFTER_MINUTES` | `30` | One reminder, then hand to ops (60 min) |
 | `POLL_NDR_MINUTES` | `0` | Set >0 (with `TMS_API_KEY`) to poll open NDRs |
 | `BRAND_CONFIG_JSON` | — | Per-brand overrides: `[{brand,tone,languages,allowedActions}]` |
 | `INR_PER_1K_INPUT_TOKENS` / `INR_PER_1K_OUTPUT_TOKENS` | `0` | Configurable pricing for ₹ cost-per-rescued-shipment |
@@ -136,29 +146,32 @@ LLM tokens + ₹ estimates).
 npm run checks    # assertion-based E2E checks (tsx): contract, flows, failure injection, takeover, reminders
 npm test          # Vitest unit + API suites (test/) — runs in CI/Docker on Linux
 npm run eval      # 300 pilot conversations through the evaluator API vs the simulator → docs/eval-results.md
-npm run live-check# needs Relayra running in competition mode: 6 live TMS scenarios (reads real TMS state)
+npm run live-check    # needs Relayra running in competition mode with TMS_API_KEY: 6 live TMS scenarios
+node -r dotenv/config scripts/persistence-check.mjs   # needs DATABASE_URL + TMS_API_KEY
 npx tsx scripts/llm-novel-check.ts   # novel-phrasing check of the NVIDIA reasoning path
 ```
 
 Current results: **eval harness 300/300 (100%)** — en 94/94, hi 69/69,
-hinglish 88/88, ta 49/49; **checks 23/23**; **live TMS 6/6**; **Postgres restart
-persistence 16/16** (`node scripts/persistence-check.mjs` with `DATABASE_URL`; run against Neon in Phase 3).
-An independent audit (findings, remediation and evidence) lives under `Audit/`.
-
-> Note: on this Windows dev machine, Rollup's native `.node` binary is blocked by
-> Application Control, so Vitest/Vite builds run in Docker/CI (Linux). Client
-> TypeScript typechecks locally (`tsc -b` passes) and the production bundle is
-> built in the Docker image.
+hinglish 88/88, ta 49/49; **checks 52/52** (Batch 2 baseline; on 2026-12-26 the
+date-dependent "tomorrow" assertions fail because the next day is a Sunday with no
+delivery slot — pre-existing, unrelated to application logic); **browser E2E 17/17**
+on Vite production assets; **Vitest 36/36** in CI; **Neon persistence 20/20** and
+**live TMS 6/6** (earlier dated runs; require `DATABASE_URL` and `TMS_API_KEY`).
+The native Node.js production build (`npm run build`, `cd client && npx vite build`)
+and evaluator endpoints run locally without Docker. An independent audit (findings,
+remediation and evidence) lives under `Audit/`.
 
 ## Deployment
 
 `Dockerfile` builds the server (`tsc`) and client (`vite build`) and serves both
 from one process on `PORT`; `docker-compose.yml` adds Postgres 16. For the
-competition deployment, run behind any HTTPS terminator, set
-`PUBLIC_BASE_URL` (webhook registration), `TMS_API_KEY` (polling), and either
-`DATABASE_URL` (Postgres; migrations in `drizzle/`, tables also auto-created on
-boot) — the service degrades to in-memory storage rather than failing evaluator
-calls if the DB is unreachable.
+competition deployment, run behind any HTTPS terminator, set `DATABASE_URL`
+(Postgres/Neon pooled endpoint; migrations in `drizzle/`, tables also
+auto-created on boot), `APP_SECRET` (required when `NODE_ENV=production`),
+`PUBLIC_BASE_URL` (webhook registration), `TMS_API_KEY` (polling), and
+`OPS_API_TOKEN` (admin/provider management). Without an available database the
+server **fails fast** unless `ALLOW_MEMORY_STORE=true` is explicitly set for
+dev/demo use.
 
 ## Repository layout
 
