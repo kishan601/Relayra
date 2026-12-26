@@ -237,7 +237,7 @@ function OpsConsole({ operator, goCustomer }: { operator: string; goCustomer: (i
         <span className="ml-auto text-xs text-slate-400">{convs.length} case(s)</span>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-5 lg:grid-rows-[auto_1fr]">
+      <div className="grid gap-4 lg:grid-cols-5 lg:grid-rows-[auto_minmax(0,1fr)]">
         <section className="flex min-w-0 flex-col overflow-hidden rounded-xl bg-white shadow-sm lg:col-span-3 lg:row-start-1">
           <div className="max-h-[460px] overflow-auto">
             <table className="w-full min-w-[900px] text-left text-sm">
@@ -285,7 +285,7 @@ function OpsConsole({ operator, goCustomer }: { operator: string; goCustomer: (i
           />
         </section>
 
-        <section className="min-w-0 rounded-xl bg-white p-4 shadow-sm lg:col-span-2 lg:row-span-2 lg:row-start-1">
+        <section className="min-w-0 rounded-xl bg-white p-4 shadow-sm lg:col-span-2 lg:row-span-2 lg:row-start-1 lg:min-h-0 lg:max-h-[740px] lg:overflow-y-auto">
           {!detail ? (
             <p className="text-sm text-slate-400">Select a case to see its conversation, validated pending action, TMS operations and timeline.</p>
           ) : (
