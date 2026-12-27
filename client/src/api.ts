@@ -59,7 +59,11 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data as any).error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error((data as any).error || `HTTP ${res.status}`) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
   return data as T;
 }
 

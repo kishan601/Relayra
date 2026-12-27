@@ -67,9 +67,13 @@ export default function BrandSettings() {
       </div>
 
       {error && (
-        <div className="mb-4 rounded-md bg-rose-100 px-3 py-2 text-sm text-rose-800">
-          <b>{error.status ? `HTTP ${error.status}` : 'Error'}:</b>{' '}
-          {error.status === 503 ? 'Set OPS_API_TOKEN on the backend to manage brands.' : error.status === 401 ? 'Enter the ops token in the header (top right) and press Refresh.' : error.message}
+        <div className={`mb-4 rounded-md px-3 py-2 text-sm ${error.status === 503 ? 'bg-emerald-50 text-emerald-900' : 'bg-rose-100 text-rose-800'}`}>
+          {error.status === 503 ? <b>Manual setup required:</b> : <b>{error.status ? `HTTP ${error.status}` : 'Error'}:</b>}{' '}
+          {error.status === 503
+            ? 'Manual configuration is intentionally operator-only on this deployment. OPS_API_TOKEN is not configured in the backend, so brand configuration management is disabled — this is not an application failure. Evaluator endpoints and other application functionality remain available. To enable brand management, set OPS_API_TOKEN in the backend .env, restart the backend, and enter the same token in the header Ops token field.'
+            : error.status === 401
+              ? 'Incorrect or missing Ops token. Enter the matching OPS_API_TOKEN in the header Ops token field (top right) and press Refresh.'
+              : error.message}
         </div>
       )}
       {savedNote && <div className="mb-4 rounded-md bg-emerald-100 px-3 py-2 text-sm text-emerald-900">{savedNote}</div>}

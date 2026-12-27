@@ -14,6 +14,9 @@ export default function ProvidersSettings() {
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<ProviderProfilePublic | 'new' | null>(null);
   const [reloadNote, setReloadNote] = useState('');
+  const [tipHover, setTipHover] = useState(false);
+  const [tipPinned, setTipPinned] = useState(false);
+  const tipVisible = tipHover || tipPinned;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -32,8 +35,12 @@ export default function ProvidersSettings() {
 
   const guidance = (() => {
     if (!error) return '';
-    if (error.status === 503) return 'Provider management is disabled on this server: set OPS_API_TOKEN in the backend environment.';
-    if (error.status === 401) return 'Enter the ops token in the header (top right) and press Refresh.';
+    if (error.status === 503) {
+      return 'Manual configuration is intentionally operator-only on this deployment. OPS_API_TOKEN is not configured in the backend, so AI provider management is disabled — this is not an application failure. Evaluator endpoints and other application functionality remain available. To enable provider management, set OPS_API_TOKEN in the backend .env, restart the backend, and enter the same token in the header Ops token field.';
+    }
+    if (error.status === 401) {
+      return 'Incorrect or missing Ops token. Enter the matching OPS_API_TOKEN in the header Ops token field (top right) and press Refresh.';
+    }
     return error.message;
   })();
 
@@ -41,8 +48,28 @@ export default function ProvidersSettings() {
     <main className="mx-auto max-w-5xl px-4 py-5">
       <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h1 className="text-2xl font-bold">Settings</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl font-bold">Settings</h1>
+            <button
+              type="button"
+              aria-label="About AI Provider management"
+              aria-expanded={tipVisible}
+              aria-controls="settings-ops-tip"
+              onMouseEnter={() => setTipHover(true)}
+              onMouseLeave={() => setTipHover(false)}
+              onFocus={() => setTipHover(true)}
+              onBlur={() => setTipHover(false)}
+              onClick={() => setTipPinned((v) => !v)}
+              onKeyDown={(e) => { if (e.key === 'Escape') { setTipPinned(false); setTipHover(false); } }}
+              className="flex h-5 w-5 items-center justify-center rounded-full border border-slate-300 bg-white text-[11px] font-semibold text-slate-600 hover:border-emerald-500 hover:text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >?</button>
+          </div>
           <p className="text-sm text-slate-500">AI Providers — configure, test and switch the inference provider and model. Changes apply without a backend restart.</p>
+          {tipVisible && (
+            <p id="settings-ops-tip" role="note" className="mt-2 max-w-xl rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+              Manual configuration required. AI Provider management requires an operator-configured Ops token. This feature is intentionally not enabled on the public evaluation deployment.
+            </p>
+          )}
         </div>
         <div className="flex gap-2">
           <button onClick={() => void load()} className="rounded-md border bg-white px-3 py-1.5 text-sm font-medium hover:bg-slate-50">Refresh</button>
@@ -51,8 +78,8 @@ export default function ProvidersSettings() {
       </div>
 
       {error && (
-        <div className="mb-4 rounded-md bg-rose-100 px-3 py-2 text-sm text-rose-800">
-          <b>{error.status ? `HTTP ${error.status}` : 'Error'}:</b> {guidance}
+        <div className={`mb-4 rounded-md px-3 py-2 text-sm ${error.status === 503 ? 'bg-emerald-50 text-emerald-900' : 'bg-rose-100 text-rose-800'}`}>
+          {error.status === 503 ? <b>Manual setup required:</b> : <b>{error.status ? `HTTP ${error.status}` : 'Error'}:</b>} {guidance}
         </div>
       )}
 

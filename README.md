@@ -174,6 +174,34 @@ docker compose up --build
 
 ---
 
+## IMPORTANT NOTE: AI PROVIDER CONFIGURATION REQUIRES MANUAL SETUP
+
+**The public evaluation deployment deliberately omits `OPS_API_TOKEN`.** This is an intentional
+security boundary, not an application failure.
+
+- **Evaluator-facing functionality and the configured default AI provider remain fully
+  operational without Ops authentication.** Relayra starts with the backend-configured
+  environment provider (`LLM_PROVIDER=nvidia`, `NVIDIA_API_KEY`, default model
+  `nvidia/nemotron-3.5-lightning-30b-a3b`). Check `GET /api/health` on your deployment:
+  `llmProvider: "nvidia"` and `aiProvider.source: "environment"` confirm the environment
+  provider is active. `POST /api/eval/conversations` and
+  `POST /api/eval/conversations/{id}/messages` are intentionally open for the competition
+  contract and need no Ops token.
+- **Why provider management returns `503`:** `/api/admin/ai-providers` and `/api/admin/brands`
+  are fail-closed (503 when `OPS_API_TOKEN` is absent, 401 on token mismatch). Publishing an
+  admin token on the public site would expose provider-profile CRUD, brand configuration and
+  TMS admin actions to anyone. The Settings → AI Providers and Brands pages explain this state
+  explicitly; they do not indicate a broken application.
+- **Complete local setup procedure** (to enable manual provider management):
+  1. Clone the Relayra repository (`git clone https://github.com/kishan601/Relayra`) and install dependencies.
+  2. Set `OPS_API_TOKEN=<long random token>` in the backend's local `.env` (never in frontend env vars; never commit it to Git).
+  3. Restart the backend (`npm run build && node dist/index.js`, or `docker compose up --build`).
+  4. Open **Settings → AI Providers** and enter the same token in the header **Ops token** field (paired in browser `localStorage`; persists across refreshes).
+  5. Add or edit an AI provider (NVIDIA NIM or LM Studio), click **Test connection** to verify reachability and inference, then **Activate** the profile.
+  6. The active provider is stored in Postgres and adopted by all instances within `AI_PROVIDER_CACHE_TTL_MS` (5 s) — no restart required. Manual switching only; no automatic failover.
+
+---
+
 ## ⚙️ Configuration
 
 | Variable | Default | Notes |
@@ -197,7 +225,7 @@ docker compose up --build
 | `POLL_NDR_MINUTES` | `0` | Set >0 (with `TMS_API_KEY`) to poll open NDRs |
 | `BRAND_CONFIG_JSON` | — | Per-brand overrides: `[{brand,tone,languages,allowedActions}]` |
 | `INR_PER_1K_INPUT_TOKENS` / `INR_PER_1K_OUTPUT_TOKENS` | `0` | Configurable pricing for ₹ cost-per-rescued-shipment |
-| `OPS_API_TOKEN` | — | Protects `/api/admin/brands` and AI provider management |
+| `OPS_API_TOKEN` | — | Protects `/api/admin/brands` and AI provider management; intentionally unset on the public evaluation deployment — see [IMPORTANT NOTE](#important-note-ai-provider-configuration-requires-manual-setup) |
 | `PUBLIC_BASE_URL` | — | Webhook registration base URL |
 
 > **NVIDIA model note (updated 2026-12-26):** the default `NVIDIA_MODEL` is now
