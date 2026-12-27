@@ -113,7 +113,9 @@ export default function App() {
 
       {view === 'ops' && <OpsConsole operator={operator} goCustomer={(id) => { setView('customer'); history.replaceState({}, '', `?chat=${id}`); }} />}
       {view === 'customer' && <CustomerChat initialId={chatParam || undefined} operator={operator} />}
-      {view === 'settings' && (settingsTab === 'providers' ? <ProvidersSettings /> : <BrandSettings />)}
+      {view === 'settings' && (settingsTab === 'providers'
+        ? <ProvidersSettings manualProviderManagementEnabled={Boolean(health?.features?.manualProviderManagement)} />
+        : <BrandSettings />)}
     </div>
   );
 }

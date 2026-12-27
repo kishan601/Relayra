@@ -8,7 +8,8 @@ import ProviderForm from './ProviderForm.js';
  * (Postgres-backed); no configuration is stored in the browser and credentials
  * are never sent to the client.
  */
-export default function ProvidersSettings() {
+export default function ProvidersSettings({ manualProviderManagementEnabled }: { manualProviderManagementEnabled: boolean }) {
+  const controlsDisabled = !manualProviderManagementEnabled;
   const [data, setData] = useState<ProviderListResponse | null>(null);
   const [error, setError] = useState<{ status?: number; message: string } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -73,13 +74,26 @@ export default function ProvidersSettings() {
         </div>
         <div className="flex gap-2">
           <button onClick={() => void load()} className="rounded-md border bg-white px-3 py-1.5 text-sm font-medium hover:bg-slate-50">Refresh</button>
-          <button onClick={() => setEditing('new')} className="rounded-md bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-800">Add provider</button>
+          <button disabled={controlsDisabled} onClick={() => setEditing('new')} className="rounded-md bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-emerald-700">Add provider</button>
         </div>
       </div>
 
-      {error && (
-        <div className={`mb-4 rounded-md px-3 py-2 text-sm ${error.status === 503 ? 'bg-emerald-50 text-emerald-900' : 'bg-rose-100 text-rose-800'}`}>
-          {error.status === 503 ? <b>Manual setup required:</b> : <b>{error.status ? `HTTP ${error.status}` : 'Error'}:</b>} {guidance}
+      {controlsDisabled && (
+        <div className="mb-4 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-3 text-sm text-emerald-900">
+          <p><b>Manual setup required:</b> {guidance || 'Manual AI Provider management is disabled on this server (OPS_API_TOKEN was not configured at startup). Default AI automation and evaluator endpoints remain available.'}</p>
+          <ol className="mt-2 list-decimal space-y-0.5 pl-5 text-xs">
+            <li>Clone the Relayra repository.</li>
+            <li>Set <code>OPS_API_TOKEN</code> in the backend&apos;s local <code>.env</code>.</li>
+            <li>Restart the backend so the startup capability gate enables management.</li>
+            <li>Enter the same token in the frontend <b>Ops token</b> field.</li>
+            <li>Configure and test an AI provider (NVIDIA NIM or LM Studio).</li>
+            <li>Activate the provider to start AI automation.</li>
+          </ol>
+        </div>
+      )}
+      {error && !(controlsDisabled && error.status === 503) && (
+        <div className="mb-4 rounded-md bg-rose-100 px-3 py-2 text-sm text-rose-800">
+          <b>{error.status ? `HTTP ${error.status}` : 'Error'}:</b> {guidance}
         </div>
       )}
 
@@ -103,7 +117,8 @@ export default function ProvidersSettings() {
                 onClick={() => void (async () => {
                   try { const r = await api.providers.reload(); setReloadNote(r.note); } catch (e: any) { setError({ status: e.status, message: e.message }); }
                 })()}
-                className="ml-auto rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-slate-50"
+                disabled={controlsDisabled}
+                className="ml-auto rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-white"
               >Reload provider cache</button>
             </div>
             {reloadNote && <p className="mt-1 text-xs text-slate-400">{reloadNote}</p>}
@@ -129,6 +144,7 @@ export default function ProvidersSettings() {
                 activeModel={data.active.model}
                 onChanged={() => void load()}
                 onEdit={() => setEditing(p)}
+                controlsDisabled={controlsDisabled}
               />
             ))}
             {data.profiles.length === 0 && (
