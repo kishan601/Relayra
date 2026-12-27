@@ -47,7 +47,7 @@ async function main() {
     console.log(`Environment: ${environment}`);
     console.log(`Store: ${store.kind}`);
     console.log(`Listening: http://localhost:${actualPort}`);
-    console.log(`[relayra] tms=${tms.kind} llm=${config.llmProvider} model=${config.nvidiaModel} (requested port ${config.port})`);
+    console.log(`[relayra] tms=${tms.kind} llm=${config.llmProvider} model=${config.nvidiaModel} manualProviderManagement=${config.opsApiToken ? 'enabled' : 'disabled'} (requested port ${config.port})`);
   });
 
   // Graceful shutdown: stop accepting requests, then release DB connections.

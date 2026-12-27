@@ -3,12 +3,13 @@ import { api, type ProviderDiagnostics, type ProviderProfilePublic } from '../ap
 
 const TYPE_LABEL: Record<string, string> = { nvidia: 'NVIDIA NIM', lmstudio: 'LM Studio', custom: 'Custom API' };
 
-export default function ProviderCard({ profile, isActive, activeModel, onChanged, onEdit }: {
+export default function ProviderCard({ profile, isActive, activeModel, onChanged, onEdit, controlsDisabled = false }: {
   profile: ProviderProfilePublic;
   isActive: boolean;
   activeModel: string | null;
   onChanged: () => void;
   onEdit: () => void;
+  controlsDisabled?: boolean;
 }) {
   const [diag, setDiag] = useState<ProviderDiagnostics | null>(null);
   const [models, setModels] = useState<string[]>([]);
@@ -63,11 +64,11 @@ export default function ProviderCard({ profile, isActive, activeModel, onChanged
           </div>
         </div>
         <div className="flex flex-wrap gap-1.5">
-          <button disabled={!!busy} onClick={test} className="rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-slate-50 disabled:opacity-50">{busy === 'test' ? 'Testing…' : 'Test connection'}</button>
-          <button disabled={!!busy || !profile.enabled} onClick={activate} className="rounded-md bg-emerald-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50">{busy === 'activate' ? 'Activating…' : isActive ? 'Re-activate' : 'Activate'}</button>
-          <button disabled={!!busy} onClick={onEdit} className="rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-slate-50">Edit</button>
-          <button disabled={!!busy} onClick={toggle} className="rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-slate-50">{profile.enabled ? 'Disable' : 'Enable'}</button>
-          <button disabled={!!busy} onClick={remove} className="rounded-md border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50">Delete</button>
+          <button disabled={controlsDisabled || !!busy} onClick={test} className="rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">{busy === 'test' ? 'Testing…' : 'Test connection'}</button>
+          <button disabled={controlsDisabled || !!busy || !profile.enabled} onClick={activate} className="rounded-md bg-emerald-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-40">{busy === 'activate' ? 'Activating…' : isActive ? 'Re-activate' : 'Activate'}</button>
+          <button disabled={controlsDisabled || !!busy} onClick={onEdit} className="rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">Edit</button>
+          <button disabled={controlsDisabled || !!busy} onClick={toggle} className="rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">{profile.enabled ? 'Disable' : 'Enable'}</button>
+          <button disabled={controlsDisabled || !!busy} onClick={remove} className="rounded-md border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40">Delete</button>
         </div>
       </div>
 
@@ -85,7 +86,7 @@ export default function ProviderCard({ profile, isActive, activeModel, onChanged
           {models.length > 0 && (
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
               <span className="text-slate-500">Discovered models:</span>
-              <select value={modelChoice} onChange={(e) => setModelChoice(e.target.value)} className="rounded-md border px-2 py-1 font-mono text-xs">
+              <select disabled={controlsDisabled} value={modelChoice} onChange={(e) => setModelChoice(e.target.value)} className="rounded-md border px-2 py-1 font-mono text-xs disabled:cursor-not-allowed disabled:opacity-40">
                 {models.map((m) => <option key={m} value={m}>{m}</option>)}
               </select>
               <span className="text-slate-400">(select, then Activate to switch model)</span>

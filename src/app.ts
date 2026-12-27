@@ -82,7 +82,9 @@ export function createApp(deps: {
   app.get('/api/health', wrap(async (_req, res) => {
     res.json({
       ok: true, storeKind: store.kind, tmsKind: tms.kind, llmProvider: config.llmProvider,
-      aiProvider: router ? await router.describe() : null, ts: Date.now(),
+      aiProvider: router ? await router.describe() : null,
+      features: { manualProviderManagement: Boolean(config.opsApiToken) },
+      ts: Date.now(),
     });
   }));
 

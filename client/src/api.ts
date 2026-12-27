@@ -68,7 +68,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  health: () => req<{ ok: boolean; storeKind: string; tmsKind: string }>('/api/health'),
+  health: () => req<{ ok: boolean; storeKind: string; tmsKind: string; features?: { manualProviderManagement?: boolean } }>('/api/health'),
   metrics: () => req<any>('/api/metrics'),
   conversations: (qs: string) =>
     req<{ conversations: ConversationSummary[]; total: number }>(`/api/conversations${qs}`),
